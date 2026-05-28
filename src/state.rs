@@ -401,6 +401,15 @@ impl State {
         }
     }
 
+    fn for_each_one_mask_block(&mut self, mask: usize, mut apply: impl FnMut(&mut Self, usize)) {
+        let block = mask << 1;
+        for base in (0..self.len()).step_by(block) {
+            for offset in 0..mask {
+                apply(self, base | mask | offset);
+            }
+        }
+    }
+
     fn swap_amplitudes(&mut self, i: usize, j: usize) {
         self.reals.swap(i, j);
         self.imags.swap(i, j);
