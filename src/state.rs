@@ -171,13 +171,13 @@ impl State {
 
     pub fn apply_x(&mut self, target: usize) -> QscResult<()> {
         self.validate_qubit(target)?;
-        self.for_each_zero_target_pair(target, |state, i, j| state.swap_amplitudes(i, j));
+        self.for_each_zero_target_pair_block(target, |state, i, j| state.swap_amplitudes(i, j));
         Ok(())
     }
 
     pub fn apply_y(&mut self, target: usize) -> QscResult<()> {
         self.validate_qubit(target)?;
-        self.for_each_zero_target_pair(target, |state, i, j| {
+        self.for_each_zero_target_pair_block(target, |state, i, j| {
             let re0 = state.reals[i];
             let im0 = state.imags[i];
             let re1 = state.reals[j];
@@ -205,7 +205,7 @@ impl State {
     pub fn apply_h(&mut self, target: usize) -> QscResult<()> {
         self.validate_qubit(target)?;
         const INV_SQRT_2: f64 = std::f64::consts::FRAC_1_SQRT_2;
-        self.for_each_zero_target_pair(target, |state, i, j| {
+        self.for_each_zero_target_pair_block(target, |state, i, j| {
             let re0 = state.reals[i];
             let im0 = state.imags[i];
             let re1 = state.reals[j];
@@ -253,7 +253,7 @@ impl State {
         let c = half.cos();
         let s = half.sin();
         self.validate_qubit(target)?;
-        self.for_each_zero_target_pair(target, |state, i, j| {
+        self.for_each_zero_target_pair_block(target, |state, i, j| {
             let re0 = state.reals[i];
             let im0 = state.imags[i];
             let re1 = state.reals[j];
@@ -305,7 +305,7 @@ impl State {
 
     pub fn apply_matrix1(&mut self, target: usize, matrix: &[Complex; 4]) -> QscResult<()> {
         self.validate_qubit(target)?;
-        self.for_each_zero_target_pair(target, |state, i, j| {
+        self.for_each_zero_target_pair_block(target, |state, i, j| {
             let a0 = Complex::new(state.reals[i], state.imags[i]);
             let a1 = Complex::new(state.reals[j], state.imags[j]);
             let out0 = matrix[0].mul(a0).add(matrix[1].mul(a1));
@@ -386,19 +386,6 @@ impl State {
         Ok(())
     }
 
-    fn for_each_zero_target_pair(
-        &mut self,
-        target: usize,
-        mut apply: impl FnMut(&mut Self, usize, usize),
-    ) {
-        let mask = bit_mask(target);
-        for idx in 0..self.len() {
-            if idx & mask == 0 {
-                apply(self, idx, idx | mask);
-            }
-        }
-    }
-
     fn for_each_zero_target_pair_block(
         &mut self,
         target: usize,
@@ -455,6 +442,11 @@ mod tests {
             (actual - expected).abs() < 1e-12,
             "expected {expected}, got {actual}"
         );
+    }
+
+    fn assert_complex_close(state: &State, idx: usize, expected_re: f64, expected_im: f64) {
+        assert_close(state.reals()[idx], expected_re);
+        assert_close(state.imags()[idx], expected_im);
     }
 
     #[test]
@@ -555,6 +547,145 @@ mod tests {
         assert_close(result.probability, 0.5);
         assert_eq!(state.reals()[0], 0.0);
         assert_close(state.reals()[1], 1.0);
+    }
+
+    #[test]
+    fn y_gate_flips_and_adds_phase() {
+        let mut state = State::new_zero(1).unwrap();
+        state.apply_y(0).unwrap();
+        assert_close(state.reals()[0], 0.0);
+        assert_close(state.imags()[0], 0.0);
+        assert_close(state.reals()[1], 0.0);
+        assert_close(state.imags()[1], 1.0);
+    }
+
+    #[test]
+    fn z_gate_flips_phase_of_one() {
+        let mut state = State::new_zero(1).unwrap();
+        state.apply_x(0).unwrap();
+        state.apply_z(0).unwrap();
+        assert_close(state.reals()[1], -1.0);
+    }
+
+    #[test]
+    fn s_gate_adds_quarter_phase() {
+        let mut state = State::new_zero(1).unwrap();
+        state.apply_x(0).unwrap();
+        state.apply_gate(&Gate::S { target: 0 }).unwrap();
+        assert_close(state.reals()[1], 0.0);
+        assert_close(state.imags()[1], 1.0);
+    }
+
+    #[test]
+    fn t_gate_adds_eighth_phase() {
+        let mut state = State::new_zero(1).unwrap();
+        state.apply_x(0).unwrap();
+        state.apply_gate(&Gate::T { target: 0 }).unwrap();
+        let inv = std::f64::consts::FRAC_1_SQRT_2;
+        assert_close(state.reals()[1], inv);
+        assert_close(state.imags()[1], inv);
+    }
+
+    #[test]
+    fn z_gate_only_flips_target_one_branch() {
+        let inv = 0.5;
+        let reals = [inv, inv, inv, inv];
+        let imags = [0.0; 4];
+        let mut state = State::from_buffers_copy(2, &reals, &imags, true).unwrap();
+
+        state.apply_z(1).unwrap();
+
+        assert_complex_close(&state, 0, 0.5, 0.0);
+        assert_complex_close(&state, 1, 0.5, 0.0);
+        assert_complex_close(&state, 2, -0.5, 0.0);
+        assert_complex_close(&state, 3, -0.5, 0.0);
+    }
+
+    #[test]
+    fn s_gate_only_rotates_target_one_branch() {
+        let inv = 0.5;
+        let reals = [inv, inv, inv, inv];
+        let imags = [0.0; 4];
+        let mut state = State::from_buffers_copy(2, &reals, &imags, true).unwrap();
+
+        state.apply_gate(&Gate::S { target: 1 }).unwrap();
+
+        assert_complex_close(&state, 0, 0.5, 0.0);
+        assert_complex_close(&state, 1, 0.5, 0.0);
+        assert_complex_close(&state, 2, 0.0, 0.5);
+        assert_complex_close(&state, 3, 0.0, 0.5);
+    }
+
+    #[test]
+    fn t_gate_only_rotates_target_one_branch() {
+        let inv = 0.5;
+        let reals = [inv, inv, inv, inv];
+        let imags = [0.0; 4];
+        let mut state = State::from_buffers_copy(2, &reals, &imags, true).unwrap();
+
+        state.apply_gate(&Gate::T { target: 1 }).unwrap();
+
+        let phase = std::f64::consts::FRAC_1_SQRT_2 * 0.5;
+        assert_complex_close(&state, 0, 0.5, 0.0);
+        assert_complex_close(&state, 1, 0.5, 0.0);
+        assert_complex_close(&state, 2, phase, phase);
+        assert_complex_close(&state, 3, phase, phase);
+    }
+
+    #[test]
+    fn rx_produces_superposition() {
+        let mut state = State::new_zero(1).unwrap();
+        state.apply_rx(0, std::f64::consts::FRAC_PI_2).unwrap();
+        let inv = std::f64::consts::FRAC_1_SQRT_2;
+        assert_close(state.reals()[0], inv);
+        assert_close(state.imags()[0], 0.0);
+        assert_close(state.reals()[1], 0.0);
+        assert_close(state.imags()[1], -inv);
+    }
+
+    #[test]
+    fn ry_produces_superposition() {
+        let mut state = State::new_zero(1).unwrap();
+        state.apply_ry(0, std::f64::consts::FRAC_PI_2).unwrap();
+        let inv = std::f64::consts::FRAC_1_SQRT_2;
+        assert_close(state.reals()[0], inv);
+        assert_close(state.reals()[1], inv);
+    }
+
+    #[test]
+    fn swap_exchanges_qubits() {
+        let mut state = State::new_zero(2).unwrap();
+        state.apply_x(0).unwrap();
+        state.apply_swap(0, 1).unwrap();
+        assert_close(state.reals()[2], 1.0);
+    }
+
+    #[test]
+    fn out_of_range_qubit_is_rejected() {
+        let mut state = State::new_zero(1).unwrap();
+        let err = state.apply_x(1).unwrap_err();
+        assert!(err.to_string().contains("out of range"));
+    }
+
+    #[test]
+    fn identical_qubits_rejected_for_two_qubit_gate() {
+        let mut state = State::new_zero(2).unwrap();
+        let err = state.apply_cx(0, 0).unwrap_err();
+        assert!(err.to_string().contains("distinct"));
+    }
+
+    #[test]
+    fn collapse_rejects_out_of_range_qubit() {
+        let mut state = State::new_zero(1).unwrap();
+        let err = state.collapse_qubit(2, 0.5).unwrap_err();
+        assert!(err.to_string().contains("out of range"));
+    }
+
+    #[test]
+    fn collapse_rejects_invalid_u() {
+        let mut state = State::new_zero(1).unwrap();
+        let err = state.collapse_qubit(0, 1.0).unwrap_err();
+        assert!(err.to_string().contains("0 <= u < 1"));
     }
 
     #[test]
