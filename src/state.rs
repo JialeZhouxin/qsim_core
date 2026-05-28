@@ -193,12 +193,10 @@ impl State {
     pub fn apply_z(&mut self, target: usize) -> QscResult<()> {
         self.validate_qubit(target)?;
         let mask = bit_mask(target);
-        for idx in 0..self.len() {
-            if idx & mask != 0 {
-                self.reals[idx] = -self.reals[idx];
-                self.imags[idx] = -self.imags[idx];
-            }
-        }
+        self.for_each_one_mask_block(mask, |state, idx| {
+            state.reals[idx] = -state.reals[idx];
+            state.imags[idx] = -state.imags[idx];
+        });
         Ok(())
     }
 
@@ -355,18 +353,20 @@ impl State {
     fn apply_phase_quarter(&mut self, target: usize, inverse: bool) -> QscResult<()> {
         self.validate_qubit(target)?;
         let mask = bit_mask(target);
-        for idx in 0..self.len() {
-            if idx & mask != 0 {
-                let re = self.reals[idx];
-                let im = self.imags[idx];
-                if inverse {
-                    self.reals[idx] = im;
-                    self.imags[idx] = -re;
-                } else {
-                    self.reals[idx] = -im;
-                    self.imags[idx] = re;
-                }
-            }
+        if inverse {
+            self.for_each_one_mask_block(mask, |state, idx| {
+                let re = state.reals[idx];
+                let im = state.imags[idx];
+                state.reals[idx] = im;
+                state.imags[idx] = -re;
+            });
+        } else {
+            self.for_each_one_mask_block(mask, |state, idx| {
+                let re = state.reals[idx];
+                let im = state.imags[idx];
+                state.reals[idx] = -im;
+                state.imags[idx] = re;
+            });
         }
         Ok(())
     }
@@ -375,14 +375,12 @@ impl State {
         self.validate_qubit(target)?;
         let phase = std::f64::consts::FRAC_1_SQRT_2;
         let mask = bit_mask(target);
-        for idx in 0..self.len() {
-            if idx & mask != 0 {
-                let re = self.reals[idx];
-                let im = self.imags[idx];
-                self.reals[idx] = phase * (re - im);
-                self.imags[idx] = phase * (re + im);
-            }
-        }
+        self.for_each_one_mask_block(mask, |state, idx| {
+            let re = state.reals[idx];
+            let im = state.imags[idx];
+            state.reals[idx] = phase * (re - im);
+            state.imags[idx] = phase * (re + im);
+        });
         Ok(())
     }
 
