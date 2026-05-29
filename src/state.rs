@@ -291,11 +291,9 @@ impl State {
         self.validate_distinct_qubits(a, b)?;
         let a_mask = bit_mask(a);
         let b_mask = bit_mask(b);
-        for idx in 0..self.len() {
-            if idx & a_mask == 0 && idx & b_mask != 0 {
-                self.swap_amplitudes(idx, (idx | a_mask) & !b_mask);
-            }
-        }
+        self.for_each_low_zero_high_one_pair_block(a_mask, b_mask, |state, i, j| {
+            state.swap_amplitudes(i, j);
+        });
         Ok(())
     }
 
