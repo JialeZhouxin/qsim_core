@@ -481,6 +481,27 @@ Docker full benchmark 中 `macro_h_rz_cx` 没有 confirmed broad regression；12
 
 结论：CZ 块遍历可接受。下一批若处理 `apply_swap`，需要单独设计和测试 pair 索引正确性。
 
+### 实施记录：Swap 块遍历
+
+已实施 `apply_swap` 块遍历：新增私有 helper `for_each_low_zero_high_one_pair_block`，规范化 low/high mask，只访问 `low=0, high=1` 的索引，并与 `low=1, high=0` 的配对索引交换。正确性测试使用可区分且不要求归一化的缓冲区，覆盖相邻 qubit、qubit 反序、非相邻 qubit。
+
+Docker full benchmark 单轮中 aggregate `swap 20` 出现 `+6.9%` 回退，但本地 4 轮 targeted 复测显示 Swap 在 16/20 qubits 达标：
+
+```text
+swap 16: -55.4%
+swap 20: -48.8%
+swap_0_1 16: -40.1%
+swap_0_1 20: -49.6%
+swap_mid_mid+1 16: -66.8%
+swap_mid_mid+1 20: -69.1%
+swap_last-1_last 16: -59.1%
+swap_last-1_last 20: -75.8%
+```
+
+12q `swap_0_1` 为 `-13.3%`，不作为硬门槛。Docker 单轮 Swap 20 回退视为噪声/环境波动，需避免过度解释单轮 Docker 结果。
+
+结论：Swap 块遍历可接受。下一批建议不要继续扩大单 gate kernel 改动，优先设计 collapse 或 gate fusion 的独立 benchmark。
+
 ---
 
 ## 实施路线图
@@ -497,7 +518,7 @@ Phase 2 — 中回报中风险
 Phase 3 — 特定场景优化
   ├── collapse_qubit 合并遍历  (见候选 6)
   ├── CZ 块遍历                (已完成；16/20 qubits 达标)
-  ├── Swap 块遍历              (需要仔细的配对索引验证)
+  ├── Swap 块遍历              (已完成；本地多轮 16/20 qubits 达标)
   └── matrix2 手工内联         (视 #[inline] 效果决定)
 ```
 
