@@ -408,6 +408,29 @@ impl State {
         }
     }
 
+    fn for_each_both_masks_block(
+        &mut self,
+        mask_a: usize,
+        mask_b: usize,
+        mut apply: impl FnMut(&mut Self, usize),
+    ) {
+        let (low_mask, high_mask) = if mask_a < mask_b {
+            (mask_a, mask_b)
+        } else {
+            (mask_b, mask_a)
+        };
+        let low_block = low_mask << 1;
+        let high_block = high_mask << 1;
+
+        for high_base in (0..self.len()).step_by(high_block) {
+            for mid_base in (0..high_mask).step_by(low_block) {
+                for offset in 0..low_mask {
+                    apply(self, high_base | high_mask | mid_base | low_mask | offset);
+                }
+            }
+        }
+    }
+
     fn swap_amplitudes(&mut self, i: usize, j: usize) {
         self.reals.swap(i, j);
         self.imags.swap(i, j);
