@@ -280,12 +280,10 @@ impl State {
         self.validate_distinct_qubits(control, target)?;
         let control_mask = bit_mask(control);
         let target_mask = bit_mask(target);
-        for idx in 0..self.len() {
-            if idx & control_mask != 0 && idx & target_mask != 0 {
-                self.reals[idx] = -self.reals[idx];
-                self.imags[idx] = -self.imags[idx];
-            }
-        }
+        self.for_each_both_masks_block(control_mask, target_mask, |state, idx| {
+            state.reals[idx] = -state.reals[idx];
+            state.imags[idx] = -state.imags[idx];
+        });
         Ok(())
     }
 
