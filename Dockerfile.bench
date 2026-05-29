@@ -1,0 +1,31 @@
+FROM rust:1.87-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        procps \
+        python3 \
+        python3-pip \
+        python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /workspace
+
+COPY Cargo.toml Cargo.lock pyproject.toml README.md ./
+COPY benchmarks ./benchmarks
+COPY examples ./examples
+COPY python ./python
+COPY src ./src
+
+RUN python3 -m venv /opt/bench-venv \
+    && /opt/bench-venv/bin/pip install --upgrade pip \
+    && /opt/bench-venv/bin/pip install uv==0.7.8 \
+    && VIRTUAL_ENV=/opt/bench-venv /opt/bench-venv/bin/uv pip install numpy==2.2.6
+
+ENV PATH="/opt/bench-venv/bin:${PATH}"
+
+RUN cargo build --release --example bench

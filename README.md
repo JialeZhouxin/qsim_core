@@ -29,14 +29,26 @@ source.
 Rust benchmark runner:
 
 ```powershell
-cargo run --release --example bench -- --csv benchmark-results/rust.csv
+cargo run --release --example bench -- --repeats 5 --csv benchmark-results/rust.csv
 ```
 
 NumPy baseline, using the project virtual environment:
 
 ```powershell
 uv pip install numpy
-.\.venv\Scripts\python benchmarks\python_baseline.py --csv benchmark-results\numpy.csv
+.\.venv\Scripts\python benchmarks\python_baseline.py --repeats 5 --csv benchmark-results\numpy.csv
 ```
 
 Defaults run `12/16/20` qubits. Add `--heavy` to include `24` qubits.
+Both runners report `min_ms`, `median_ms`, `max_ms`, and statevector
+amplitude update metrics. Use `median_ms` as the primary optimization signal.
+
+Docker benchmark harness:
+
+```powershell
+.\scripts\run-bench-docker.ps1
+```
+
+The Docker harness builds `Dockerfile.bench`, runs with `--cpus=4 --memory=8g`,
+writes Rust and NumPy CSV files under `benchmark-results/`, and records toolchain,
+NumPy, CPU, and cgroup limit details in `benchmark-results/environment.txt`.

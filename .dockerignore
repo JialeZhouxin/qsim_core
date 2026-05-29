@@ -1,0 +1,11 @@
+/.git/
+/target/
+/.venv/
+/benchmark-results/
+*.egg-info/
+__pycache__/
+*.pyc
+*.pyd
+*.so
+*.dylib
+*.dll
