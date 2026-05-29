@@ -216,7 +216,7 @@ Expected: pass.
 Run:
 
 ```powershell
-cargo run --release --example bench -- --sizes 12,16,20 --repeats 20 --warmup 2 --only cz,cz_q0_qmid,cz_qmid_qlast,cz_q0_qlast,macro_h_rz_cx --csv benchmark-results/cz-local.csv
+cargo run --release --example bench -- --sizes 12,16,20 --repeats 20 --warmup 2 --only cz,cz_0_1,cz_mid_mid+1,cz_last-1_last,macro_h_rz_cx --csv benchmark-results/cz-local.csv
 ```
 
 Expected: CSV created. 16/20 CZ rows should improve at least 20% against baseline/previous run.
