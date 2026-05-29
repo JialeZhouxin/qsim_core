@@ -726,6 +726,45 @@ mod tests {
     }
 
     #[test]
+    fn swap_gate_exchanges_adjacent_qubit_branches() {
+        let reals = [0.0, 1.0, 2.0, 3.0];
+        let imags = [0.0; 4];
+        let mut state = State::from_buffers_copy(2, &reals, &imags, false).unwrap();
+
+        state.apply_swap(0, 1).unwrap();
+
+        assert_eq!(state.reals(), &[0.0, 2.0, 1.0, 3.0]);
+        assert_eq!(state.imags(), &[0.0; 4]);
+    }
+
+    #[test]
+    fn swap_gate_is_symmetric_for_qubit_order() {
+        let reals = [0.0, 1.0, 2.0, 3.0];
+        let imags = [0.0; 4];
+        let mut state = State::from_buffers_copy(2, &reals, &imags, false).unwrap();
+
+        state.apply_swap(1, 0).unwrap();
+
+        assert_eq!(state.reals(), &[0.0, 2.0, 1.0, 3.0]);
+        assert_eq!(state.imags(), &[0.0; 4]);
+    }
+
+    #[test]
+    fn swap_gate_supports_non_adjacent_qubits() {
+        let reals = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+        let imags = [0.0; 8];
+        let mut state = State::from_buffers_copy(3, &reals, &imags, false).unwrap();
+
+        state.apply_swap(0, 2).unwrap();
+
+        assert_eq!(
+            state.reals(),
+            &[0.0, 4.0, 2.0, 6.0, 1.0, 5.0, 3.0, 7.0]
+        );
+        assert_eq!(state.imags(), &[0.0; 8]);
+    }
+
+    #[test]
     fn swap_exchanges_qubits() {
         let mut state = State::new_zero(2).unwrap();
         state.apply_x(0).unwrap();
