@@ -557,6 +557,51 @@ mod tests {
     }
 
     #[test]
+    fn cz_gate_only_flips_both_one_branch() {
+        let inv = 0.5;
+        let reals = [inv, inv, inv, inv];
+        let imags = [0.0; 4];
+        let mut state = State::from_buffers_copy(2, &reals, &imags, true).unwrap();
+
+        state.apply_cz(0, 1).unwrap();
+
+        assert_complex_close(&state, 0, 0.5, 0.0);
+        assert_complex_close(&state, 1, 0.5, 0.0);
+        assert_complex_close(&state, 2, 0.5, 0.0);
+        assert_complex_close(&state, 3, -0.5, 0.0);
+    }
+
+    #[test]
+    fn cz_gate_is_symmetric_for_control_and_target_order() {
+        let inv = 0.5;
+        let reals = [inv, inv, inv, inv];
+        let imags = [0.0; 4];
+        let mut state = State::from_buffers_copy(2, &reals, &imags, true).unwrap();
+
+        state.apply_cz(1, 0).unwrap();
+
+        assert_complex_close(&state, 0, 0.5, 0.0);
+        assert_complex_close(&state, 1, 0.5, 0.0);
+        assert_complex_close(&state, 2, 0.5, 0.0);
+        assert_complex_close(&state, 3, -0.5, 0.0);
+    }
+
+    #[test]
+    fn cz_gate_supports_non_adjacent_qubits() {
+        let amp = std::f64::consts::FRAC_1_SQRT_2 / 2.0;
+        let reals = [amp; 8];
+        let imags = [0.0; 8];
+        let mut state = State::from_buffers_copy(3, &reals, &imags, true).unwrap();
+
+        state.apply_cz(0, 2).unwrap();
+
+        for idx in 0..8 {
+            let expected = if idx == 5 || idx == 7 { -amp } else { amp };
+            assert_complex_close(&state, idx, expected, 0.0);
+        }
+    }
+
+    #[test]
     fn y_gate_flips_and_adds_phase() {
         let mut state = State::new_zero(1).unwrap();
         state.apply_y(0).unwrap();
