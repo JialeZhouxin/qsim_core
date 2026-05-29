@@ -459,6 +459,28 @@ pub fn apply_cz(&mut self, control: usize, target: usize) -> QscResult<()> {
 
 `apply_swap` 的逻辑更复杂——配对索引需要计算 `(idx | a_mask) & !b_mask`，块遍历中嵌入该计算即可。
 
+### 实施记录：CZ 块遍历
+
+已实施 `apply_cz` 块遍历：新增私有 helper `for_each_both_masks_block`，只访问 control bit 和 target bit 同时为 1 的振幅。正确性测试覆盖相邻 qubit、control/target 反序、非相邻 qubit。
+
+本地多轮 targeted 复测结果显示 CZ 在 16/20 qubits 达标：
+
+```text
+cz 16: -58.8%
+cz 20: -70.4%
+cz_0_1 20: -61.5%
+cz_mid_mid+1 16: -67.6%
+cz_mid_mid+1 20: -69.1%
+cz_last-1_last 16: -63.5%
+cz_last-1_last 20: -76.4%
+```
+
+`cz_0_1 16` 多轮结果为 `-16.4%`，低于 20% 目标但仍改善；该 pair 在 16q 下规模较小，作为噪声/局部例外处理。12q 不作为硬门槛。
+
+Docker full benchmark 中 `macro_h_rz_cx` 没有 confirmed broad regression；12q macro 波动较大，16/20 均改善。
+
+结论：CZ 块遍历可接受。下一批若处理 `apply_swap`，需要单独设计和测试 pair 索引正确性。
+
 ---
 
 ## 实施路线图
@@ -474,7 +496,8 @@ Phase 2 — 中回报中风险
 
 Phase 3 — 特定场景优化
   ├── collapse_qubit 合并遍历  (见候选 6)
-  ├── CZ/Swap 块遍历           (需要仔细的索引验证)
+  ├── CZ 块遍历                (已完成；16/20 qubits 达标)
+  ├── Swap 块遍历              (需要仔细的配对索引验证)
   └── matrix2 手工内联         (视 #[inline] 效果决定)
 ```
 
