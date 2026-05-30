@@ -5,6 +5,9 @@ param(
     [int]$MicroDepth = 20,
     [int]$Repeats = 20,
     [int]$Warmup = 2,
+    [int]$Rounds = 1,
+    [string]$OutputDir = "",
+    [string]$Only = "",
     [switch]$Heavy,
     [switch]$NoBuild
 )
@@ -16,6 +19,9 @@ if ($Repeats -le 0) {
 }
 if ($Warmup -lt 0) {
     throw "-Warmup must be greater than or equal to zero."
+}
+if ($Rounds -le 0) {
+    throw "-Rounds must be greater than zero."
 }
 
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
@@ -35,6 +41,9 @@ $benchArgs = @(
 )
 if ($Heavy) {
     $benchArgs += "--heavy"
+}
+if ($Only) {
+    $benchArgs += @("--only", $Only)
 }
 
 $benchArgLine = ($benchArgs | ForEach-Object {
@@ -56,15 +65,31 @@ mkdir -p benchmark-results
   echo "nproc=$(nproc)"
   echo 'bench_args=__BENCH_ARGS__'
   lscpu
-} | tee benchmark-results/environment.txt
-cargo run --release --example bench -- __BENCH_ARGS__ --csv benchmark-results/rust.csv
-python benchmarks/python_baseline.py __BENCH_ARGS__ --csv benchmark-results/numpy.csv
+} | tee benchmark-results/environment__ROUND__.txt
+cargo run --release --example bench -- __BENCH_ARGS__ --csv benchmark-results/rust__ROUND__.csv
+python benchmarks/python_baseline.py __BENCH_ARGS__ --csv benchmark-results/numpy__ROUND__.csv
 '@
 
-$containerCommand = $containerCommandTemplate.Replace("__BENCH_ARGS__", $benchArgLine).Replace("`r`n", "`n")
-$runnerPath = Join-Path $ResultsDir "run-in-docker.sh"
-[System.IO.File]::WriteAllText($runnerPath, $containerCommand, [System.Text.UTF8Encoding]::new($false))
+if ($Rounds -eq 1) {
+    $containerCommand = $containerCommandTemplate.Replace("__BENCH_ARGS__", $benchArgLine).Replace("__ROUND__", "").Replace("`r`n", "`n")
+    $runnerPath = Join-Path $ResultsDir "run-in-docker.sh"
+    [System.IO.File]::WriteAllText($runnerPath, $containerCommand, [System.Text.UTF8Encoding]::new($false))
 
-docker run --rm --cpus=4 --memory=8g `
-    -v "${ResultsDir}:/workspace/benchmark-results" `
-    $Image bash /workspace/benchmark-results/run-in-docker.sh
+    docker run --rm --cpus=4 --memory=8g `
+        -v "${ResultsDir}:/workspace/benchmark-results" `
+        $Image bash /workspace/benchmark-results/run-in-docker.sh
+} else {
+    $outDir = if ($OutputDir) { $OutputDir } else { Join-Path $ResultsDir "docker-rounds" }
+    New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+    for ($r = 1; $r -le $Rounds; $r++) {
+        $roundSuffix = "-run${r}"
+        $containerCommand = $containerCommandTemplate.Replace("__BENCH_ARGS__", $benchArgLine).Replace("__ROUND__", $roundSuffix).Replace("`r`n", "`n")
+        $runnerPath = Join-Path $outDir "run-in-docker${roundSuffix}.sh"
+        [System.IO.File]::WriteAllText($runnerPath, $containerCommand, [System.Text.UTF8Encoding]::new($false))
+
+        docker run --rm --cpus=4 --memory=8g `
+            -v "${outDir}:/workspace/benchmark-results" `
+            $Image bash /workspace/benchmark-results/run-in-docker${roundSuffix}.sh
+    }
+}
