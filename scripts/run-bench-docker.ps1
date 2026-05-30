@@ -78,6 +78,10 @@ if ($Rounds -eq 1) {
 
     docker run --rm --cpus=4 --memory=8g `
         -v "${ResultsDir}:/workspace/benchmark-results" `
+        -v "${RepoRoot}/src:/workspace/src" `
+        -v "${RepoRoot}/examples:/workspace/examples" `
+        -v "${RepoRoot}/Cargo.toml:/workspace/Cargo.toml" `
+        -v "${RepoRoot}/Cargo.lock:/workspace/Cargo.lock" `
         $Image bash /workspace/benchmark-results/run-in-docker.sh
 } else {
     $outDir = if ($OutputDir) { $OutputDir } else { Join-Path $ResultsDir "docker-rounds" }
@@ -91,6 +95,10 @@ if ($Rounds -eq 1) {
 
         docker run --rm --cpus=4 --memory=8g `
             -v "${outDir}:/workspace/benchmark-results" `
+            -v "${RepoRoot}/src:/workspace/src" `
+            -v "${RepoRoot}/examples:/workspace/examples" `
+            -v "${RepoRoot}/Cargo.toml:/workspace/Cargo.toml" `
+            -v "${RepoRoot}/Cargo.lock:/workspace/Cargo.lock" `
             $Image bash /workspace/benchmark-results/run-in-docker${roundSuffix}.sh
     }
 }
