@@ -66,6 +66,7 @@ mkdir -p benchmark-results
   echo 'bench_args=__BENCH_ARGS__'
   lscpu
 } | tee benchmark-results/environment__ROUND__.txt
+cargo build --release --example bench
 cargo run --release --example bench -- __BENCH_ARGS__ --csv benchmark-results/rust__ROUND__.csv
 python benchmarks/python_baseline.py __BENCH_ARGS__ --csv benchmark-results/numpy__ROUND__.csv
 '@
