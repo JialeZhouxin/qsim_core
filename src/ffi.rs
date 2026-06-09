@@ -123,12 +123,22 @@ pub extern "C" fn qsc_apply_h(state: *mut QscState, target: usize) -> i32 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn qsc_apply_s(state: *mut QscState, target: usize) -> i32 {
-    with_state_mut(state, |state| state.apply_gate(&crate::Gate::S { target }))
+    with_state_mut(state, |state| state.apply_s(target))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qsc_apply_sd(state: *mut QscState, target: usize) -> i32 {
+    with_state_mut(state, |state| state.apply_sd(target))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn qsc_apply_t(state: *mut QscState, target: usize) -> i32 {
-    with_state_mut(state, |state| state.apply_gate(&crate::Gate::T { target }))
+    with_state_mut(state, |state| state.apply_t(target))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qsc_apply_td(state: *mut QscState, target: usize) -> i32 {
+    with_state_mut(state, |state| state.apply_td(target))
 }
 
 #[unsafe(no_mangle)]
@@ -157,8 +167,23 @@ pub extern "C" fn qsc_apply_cz(state: *mut QscState, control: usize, target: usi
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn qsc_apply_cy(state: *mut QscState, control: usize, target: usize) -> i32 {
+    with_state_mut(state, |state| state.apply_cy(control, target))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn qsc_apply_swap(state: *mut QscState, a: usize, b: usize) -> i32 {
     with_state_mut(state, |state| state.apply_swap(a, b))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qsc_apply_ccx(state: *mut QscState, control_a: usize, control_b: usize, target: usize) -> i32 {
+    with_state_mut(state, |state| state.apply_ccx(control_a, control_b, target))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn qsc_apply_cswap(state: *mut QscState, control: usize, a: usize, b: usize) -> i32 {
+    with_state_mut(state, |state| state.apply_cswap(control, a, b))
 }
 
 #[unsafe(no_mangle)]

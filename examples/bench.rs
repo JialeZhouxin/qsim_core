@@ -4,7 +4,7 @@ use std::io::{BufWriter, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use qsim_core::{Complex, Gate, State};
+use qsim_core::{Complex, State};
 
 fn main() {
     let config = Config::from_env();
@@ -198,10 +198,16 @@ fn run_micro_benchmarks(
             state.apply_z(target)
         }),
         bench_1q_gate("s", num_qubits, depth, repeats, warmup, |state, target| {
-            state.apply_gate(&Gate::S { target })
+            state.apply_s(target)
+        }),
+        bench_1q_gate("sd", num_qubits, depth, repeats, warmup, |state, target| {
+            state.apply_sd(target)
         }),
         bench_1q_gate("t", num_qubits, depth, repeats, warmup, |state, target| {
-            state.apply_gate(&Gate::T { target })
+            state.apply_t(target)
+        }),
+        bench_1q_gate("td", num_qubits, depth, repeats, warmup, |state, target| {
+            state.apply_td(target)
         }),
         bench_2q_gate(
             "cx",
@@ -222,6 +228,15 @@ fn run_micro_benchmarks(
             |state, control, target| state.apply_cz(control, target),
         ),
         bench_2q_gate(
+            "cy",
+            num_qubits,
+            depth,
+            repeats,
+            warmup,
+            two_mask_amplitude_updates_per_gate(num_qubits),
+            |state, control, target| state.apply_cy(control, target),
+        ),
+        bench_2q_gate(
             "swap",
             num_qubits,
             depth,
@@ -229,6 +244,24 @@ fn run_micro_benchmarks(
             warmup,
             two_mask_amplitude_updates_per_gate(num_qubits),
             |state, control, target| state.apply_swap(control, target),
+        ),
+        bench_3q_gate(
+            "ccx",
+            num_qubits,
+            depth,
+            repeats,
+            warmup,
+            state_len_div_4(num_qubits),
+            |state, a, b, t| state.apply_ccx(a, b, t),
+        ),
+        bench_3q_gate(
+            "cswap",
+            num_qubits,
+            depth,
+            repeats,
+            warmup,
+            state_len_div_4(num_qubits),
+            |state, ctrl, a, b| state.apply_cswap(ctrl, a, b),
         ),
         bench_1q_gate(
             "matrix1_h",
@@ -284,7 +317,16 @@ fn run_micro_benchmarks(
             repeats,
             warmup,
             target,
-            |state, target| state.apply_gate(&Gate::S { target }),
+            |state, target| state.apply_s(target),
+        ));
+        results.push(bench_1q_target(
+            format!("sd_q{}", target_label(target, num_qubits)),
+            num_qubits,
+            depth,
+            repeats,
+            warmup,
+            target,
+            |state, target| state.apply_sd(target),
         ));
         results.push(bench_1q_target(
             format!("t_q{}", target_label(target, num_qubits)),
@@ -293,7 +335,16 @@ fn run_micro_benchmarks(
             repeats,
             warmup,
             target,
-            |state, target| state.apply_gate(&Gate::T { target }),
+            |state, target| state.apply_t(target),
+        ));
+        results.push(bench_1q_target(
+            format!("td_q{}", target_label(target, num_qubits)),
+            num_qubits,
+            depth,
+            repeats,
+            warmup,
+            target,
+            |state, target| state.apply_td(target),
         ));
     }
 
@@ -330,6 +381,17 @@ fn run_micro_benchmarks(
             target,
             two_mask_amplitude_updates_per_gate(num_qubits),
             |state, control, target| state.apply_cz(control, target),
+        ));
+        results.push(bench_2q_pair(
+            format!("cy_{}", cx_pair_label(control, target, num_qubits)),
+            num_qubits,
+            depth,
+            repeats,
+            warmup,
+            control,
+            target,
+            two_mask_amplitude_updates_per_gate(num_qubits),
+            |state, control, target| state.apply_cy(control, target),
         ));
         results.push(bench_2q_pair(
             format!("swap_{}", cx_pair_label(control, target, num_qubits)),
@@ -437,6 +499,42 @@ fn bench_2q_gate(
     });
     let (min_elapsed, median_elapsed, max_elapsed) = summarize_samples(&samples);
     let gates = depth * (num_qubits - 1);
+    BenchResult {
+        backend: "rust",
+        benchmark: benchmark.to_string(),
+        qubits: num_qubits,
+        depth,
+        repeats,
+        gates,
+        amplitude_updates: gates as u128 * amplitude_updates_per_gate as u128,
+        min_elapsed,
+        median_elapsed,
+        max_elapsed,
+    }
+}
+
+fn bench_3q_gate(
+    benchmark: &'static str,
+    num_qubits: usize,
+    depth: usize,
+    repeats: usize,
+    warmup: usize,
+    amplitude_updates_per_gate: usize,
+    mut apply: impl FnMut(&mut State, usize, usize, usize) -> qsim_core::QscResult<()>,
+) -> BenchResult {
+    let samples = run_repeated(repeats, warmup, || {
+        let mut state = State::new_zero(num_qubits).expect("create state");
+        let start = Instant::now();
+        for _ in 0..depth {
+            for ctrl_a in 0..(num_qubits - 2) {
+                apply(&mut state, ctrl_a, ctrl_a + 1, ctrl_a + 2).expect("apply gate");
+            }
+        }
+        black_box(&state);
+        start.elapsed()
+    });
+    let (min_elapsed, median_elapsed, max_elapsed) = summarize_samples(&samples);
+    let gates = depth * (num_qubits - 2);
     BenchResult {
         backend: "rust",
         benchmark: benchmark.to_string(),
@@ -665,6 +763,10 @@ fn cx_amplitude_updates_per_gate(num_qubits: usize) -> usize {
 }
 
 fn two_mask_amplitude_updates_per_gate(num_qubits: usize) -> usize {
+    state_len(num_qubits) / 4
+}
+
+fn state_len_div_4(num_qubits: usize) -> usize {
     state_len(num_qubits) / 4
 }
 

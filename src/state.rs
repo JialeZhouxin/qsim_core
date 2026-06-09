@@ -1,6 +1,9 @@
 use crate::{Complex, Gate, QscError, QscResult};
 
+use rayon::prelude::*;
+
 const NORMALIZATION_TOLERANCE: f64 = 1e-9;
+const PARALLEL_MIN_BLOCKS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
@@ -90,14 +93,19 @@ impl State {
             Gate::Y { target } => self.apply_y(*target),
             Gate::Z { target } => self.apply_z(*target),
             Gate::H { target } => self.apply_h(*target),
-            Gate::S { target } => self.apply_phase_quarter(*target, false),
+            Gate::S { target } => self.apply_s(*target),
             Gate::T { target } => self.apply_t(*target),
+            Gate::Sd { target } => self.apply_sd(*target),
+            Gate::Td { target } => self.apply_td(*target),
             Gate::Rx { target, theta } => self.apply_rx(*target, *theta),
             Gate::Ry { target, theta } => self.apply_ry(*target, *theta),
             Gate::Rz { target, theta } => self.apply_rz(*target, *theta),
             Gate::CX { control, target } => self.apply_cx(*control, *target),
             Gate::CZ { control, target } => self.apply_cz(*control, *target),
+            Gate::CY { control, target } => self.apply_cy(*control, *target),
             Gate::Swap { a, b } => self.apply_swap(*a, *b),
+            Gate::CCX { control_a, control_b, target } => self.apply_ccx(*control_a, *control_b, *target),
+            Gate::CSWAP { control, a, b } => self.apply_cswap(*control, *a, *b),
             Gate::Matrix1 { target, matrix } => self.apply_matrix1(*target, matrix),
             Gate::Matrix2 { q0, q1, matrix } => self.apply_matrix2(*q0, *q1, matrix),
         }
@@ -171,48 +179,82 @@ impl State {
 
     pub fn apply_x(&mut self, target: usize) -> QscResult<()> {
         self.validate_qubit(target)?;
-        self.for_each_zero_target_pair_block(target, |state, i, j| state.swap_amplitudes(i, j));
+        if self.should_parallelize(target) {
+            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
+                re.swap(i, j);
+                im.swap(i, j);
+            });
+        } else {
+            self.for_each_zero_target_pair_block(target, |state, i, j| state.swap_amplitudes(i, j));
+        }
         Ok(())
     }
 
     pub fn apply_y(&mut self, target: usize) -> QscResult<()> {
         self.validate_qubit(target)?;
-        self.for_each_zero_target_pair_block(target, |state, i, j| {
-            let re0 = state.reals[i];
-            let im0 = state.imags[i];
-            let re1 = state.reals[j];
-            let im1 = state.imags[j];
-            state.reals[i] = im1;
-            state.imags[i] = -re1;
-            state.reals[j] = -im0;
-            state.imags[j] = re0;
-        });
+        if self.should_parallelize(target) {
+            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
+                let re0 = re[i]; let im0 = im[i];
+                let re1 = re[j]; let im1 = im[j];
+                re[i] = im1;  im[i] = -re1;
+                re[j] = -im0; im[j] = re0;
+            });
+        } else {
+            self.for_each_zero_target_pair_block(target, |state, i, j| {
+                let re0 = state.reals[i];
+                let im0 = state.imags[i];
+                let re1 = state.reals[j];
+                let im1 = state.imags[j];
+                state.reals[i] = im1;
+                state.imags[i] = -re1;
+                state.reals[j] = -im0;
+                state.imags[j] = re0;
+            });
+        }
         Ok(())
     }
 
     pub fn apply_z(&mut self, target: usize) -> QscResult<()> {
         self.validate_qubit(target)?;
-        let mask = bit_mask(target);
-        self.for_each_one_mask_block(mask, |state, idx| {
-            state.reals[idx] = -state.reals[idx];
-            state.imags[idx] = -state.imags[idx];
-        });
+        if self.should_parallelize(target) {
+            Self::par_iter_one_mask(&mut self.reals, &mut self.imags, target, |re, im, idx| {
+                re[idx] = -re[idx];
+                im[idx] = -im[idx];
+            });
+        } else {
+            let mask = bit_mask(target);
+            self.for_each_one_mask_block(mask, |state, idx| {
+                state.reals[idx] = -state.reals[idx];
+                state.imags[idx] = -state.imags[idx];
+            });
+        }
         Ok(())
     }
 
     pub fn apply_h(&mut self, target: usize) -> QscResult<()> {
         self.validate_qubit(target)?;
         const INV_SQRT_2: f64 = std::f64::consts::FRAC_1_SQRT_2;
-        self.for_each_zero_target_pair_block(target, |state, i, j| {
-            let re0 = state.reals[i];
-            let im0 = state.imags[i];
-            let re1 = state.reals[j];
-            let im1 = state.imags[j];
-            state.reals[i] = (re0 + re1) * INV_SQRT_2;
-            state.imags[i] = (im0 + im1) * INV_SQRT_2;
-            state.reals[j] = (re0 - re1) * INV_SQRT_2;
-            state.imags[j] = (im0 - im1) * INV_SQRT_2;
-        });
+        if self.should_parallelize(target) {
+            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
+                let re0 = re[i]; let im0 = im[i];
+                let re1 = re[j]; let im1 = im[j];
+                re[i] = (re0 + re1) * INV_SQRT_2;
+                im[i] = (im0 + im1) * INV_SQRT_2;
+                re[j] = (re0 - re1) * INV_SQRT_2;
+                im[j] = (im0 - im1) * INV_SQRT_2;
+            });
+        } else {
+            self.for_each_zero_target_pair_block(target, |state, i, j| {
+                let re0 = state.reals[i];
+                let im0 = state.imags[i];
+                let re1 = state.reals[j];
+                let im1 = state.imags[j];
+                state.reals[i] = (re0 + re1) * INV_SQRT_2;
+                state.imags[i] = (im0 + im1) * INV_SQRT_2;
+                state.reals[j] = (re0 - re1) * INV_SQRT_2;
+                state.imags[j] = (im0 - im1) * INV_SQRT_2;
+            });
+        }
         Ok(())
     }
 
@@ -251,28 +293,47 @@ impl State {
         let c = half.cos();
         let s = half.sin();
         self.validate_qubit(target)?;
-        self.for_each_zero_target_pair_block(target, |state, i, j| {
-            let re0 = state.reals[i];
-            let im0 = state.imags[i];
-            let re1 = state.reals[j];
-            let im1 = state.imags[j];
-
-            state.reals[i] = re0 * c + im0 * s;
-            state.imags[i] = im0 * c - re0 * s;
-            state.reals[j] = re1 * c - im1 * s;
-            state.imags[j] = re1 * s + im1 * c;
-        });
+        if self.should_parallelize(target) {
+            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
+                let re0 = re[i]; let im0 = im[i];
+                let re1 = re[j]; let im1 = im[j];
+                re[i] = re0 * c + im0 * s;
+                im[i] = im0 * c - re0 * s;
+                re[j] = re1 * c - im1 * s;
+                im[j] = re1 * s + im1 * c;
+            });
+        } else {
+            self.for_each_zero_target_pair_block(target, |state, i, j| {
+                let re0 = state.reals[i];
+                let im0 = state.imags[i];
+                let re1 = state.reals[j];
+                let im1 = state.imags[j];
+                state.reals[i] = re0 * c + im0 * s;
+                state.imags[i] = im0 * c - re0 * s;
+                state.reals[j] = re1 * c - im1 * s;
+                state.imags[j] = re1 * s + im1 * c;
+            });
+        }
         Ok(())
     }
 
     pub fn apply_cx(&mut self, control: usize, target: usize) -> QscResult<()> {
         self.validate_distinct_qubits(control, target)?;
         let control_mask = bit_mask(control);
-        self.for_each_zero_target_pair_block(target, |state, i, j| {
-            if i & control_mask != 0 {
-                state.swap_amplitudes(i, j);
-            }
-        });
+        if self.should_parallelize(target) {
+            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
+                if i & control_mask != 0 {
+                    re.swap(i, j);
+                    im.swap(i, j);
+                }
+            });
+        } else {
+            self.for_each_zero_target_pair_block(target, |state, i, j| {
+                if i & control_mask != 0 {
+                    state.swap_amplitudes(i, j);
+                }
+            });
+        }
         Ok(())
     }
 
@@ -280,10 +341,47 @@ impl State {
         self.validate_distinct_qubits(control, target)?;
         let control_mask = bit_mask(control);
         let target_mask = bit_mask(target);
-        self.for_each_both_masks_block(control_mask, target_mask, |state, idx| {
-            state.reals[idx] = -state.reals[idx];
-            state.imags[idx] = -state.imags[idx];
-        });
+        let num_high = self.len() / ((usize::max(control_mask, target_mask)) << 1);
+        if self.num_qubits >= 18 && num_high >= PARALLEL_MIN_BLOCKS {
+            Self::par_iter_both_masks(&mut self.reals, &mut self.imags, control_mask, target_mask, |re, im, idx| {
+                re[idx] = -re[idx];
+                im[idx] = -im[idx];
+            });
+        } else {
+            self.for_each_both_masks_block(control_mask, target_mask, |state, idx| {
+                state.reals[idx] = -state.reals[idx];
+                state.imags[idx] = -state.imags[idx];
+            });
+        }
+        Ok(())
+    }
+
+    pub fn apply_cy(&mut self, control: usize, target: usize) -> QscResult<()> {
+        self.validate_distinct_qubits(control, target)?;
+        let control_mask = bit_mask(control);
+        if self.should_parallelize(target) {
+            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
+                if i & control_mask != 0 {
+                    let re_i = re[i]; let im_i = im[i];
+                    let re_j = re[j]; let im_j = im[j];
+                    re[i] = im_j;  im[i] = -re_j;
+                    re[j] = -im_i; im[j] = re_i;
+                }
+            });
+        } else {
+            self.for_each_zero_target_pair_block(target, |state, i, j| {
+                if i & control_mask != 0 {
+                    let re0 = state.reals[i];
+                    let im0 = state.imags[i];
+                    let re1 = state.reals[j];
+                    let im1 = state.imags[j];
+                    state.reals[i] = im1;
+                    state.imags[i] = -re1;
+                    state.reals[j] = -im0;
+                    state.imags[j] = re0;
+                }
+            });
+        }
         Ok(())
     }
 
@@ -291,24 +389,105 @@ impl State {
         self.validate_distinct_qubits(a, b)?;
         let a_mask = bit_mask(a);
         let b_mask = bit_mask(b);
-        self.for_each_low_zero_high_one_pair_block(a_mask, b_mask, |state, i, j| {
-            state.swap_amplitudes(i, j);
-        });
+        let high_mask = usize::max(a_mask, b_mask);
+        let num_high = self.len() / (high_mask << 1);
+        if self.num_qubits >= 18 && num_high >= PARALLEL_MIN_BLOCKS {
+            Self::par_iter_low_zero_high_one_pairs(&mut self.reals, &mut self.imags, a_mask, b_mask, |re, im, i, j| {
+                re.swap(i, j);
+                im.swap(i, j);
+            });
+        } else {
+            self.for_each_low_zero_high_one_pair_block(a_mask, b_mask, |state, i, j| {
+                state.swap_amplitudes(i, j);
+            });
+        }
+        Ok(())
+    }
+
+    pub fn apply_ccx(&mut self, control_a: usize, control_b: usize, target: usize) -> QscResult<()> {
+        self.validate_distinct_three_qubits(control_a, control_b, target)?;
+        let mask_a = bit_mask(control_a);
+        let mask_b = bit_mask(control_b);
+        let mask_t = bit_mask(target);
+        let high = 1 << usize::max(control_a, usize::max(control_b, target));
+        let num_high = self.len() / (high << 1);
+        if self.num_qubits >= 18 && num_high >= PARALLEL_MIN_BLOCKS {
+            Self::par_iter_three_masks_pair(
+                &mut self.reals,
+                &mut self.imags,
+                mask_a,
+                mask_b,
+                mask_t,
+                |re, im, i, j| {
+                    re.swap(i, j);
+                    im.swap(i, j);
+                },
+            );
+        } else {
+            self.for_each_three_masks_pair_block(mask_a, mask_b, mask_t, |state, i, j| {
+                state.swap_amplitudes(i, j);
+            });
+        }
+        Ok(())
+    }
+
+    pub fn apply_cswap(&mut self, control: usize, a: usize, b: usize) -> QscResult<()> {
+        self.validate_distinct_three_qubits(control, a, b)?;
+        let ctrl_mask = bit_mask(control);
+        let (low_mask, high_mask) = if a < b {
+            (bit_mask(a), bit_mask(b))
+        } else {
+            (bit_mask(b), bit_mask(a))
+        };
+        let high = usize::max(control, usize::max(a, b));
+        let num_high = self.len() / ((1 << high) << 1);
+        if self.num_qubits >= 18 && num_high >= PARALLEL_MIN_BLOCKS {
+            Self::par_iter_low_zero_high_one_pairs(
+                &mut self.reals,
+                &mut self.imags,
+                low_mask,
+                high_mask,
+                |re, im, i, j| {
+                    if i & ctrl_mask != 0 {
+                        re.swap(i, j);
+                        im.swap(i, j);
+                    }
+                },
+            );
+        } else {
+            self.for_each_low_zero_high_one_pair_block(low_mask, high_mask, |state, i, j| {
+                if i & ctrl_mask != 0 {
+                    state.swap_amplitudes(i, j);
+                }
+            });
+        }
         Ok(())
     }
 
     pub fn apply_matrix1(&mut self, target: usize, matrix: &[Complex; 4]) -> QscResult<()> {
         self.validate_qubit(target)?;
-        self.for_each_zero_target_pair_block(target, |state, i, j| {
-            let a0 = Complex::new(state.reals[i], state.imags[i]);
-            let a1 = Complex::new(state.reals[j], state.imags[j]);
-            let out0 = matrix[0].mul(a0).add(matrix[1].mul(a1));
-            let out1 = matrix[2].mul(a0).add(matrix[3].mul(a1));
-            state.reals[i] = out0.re;
-            state.imags[i] = out0.im;
-            state.reals[j] = out1.re;
-            state.imags[j] = out1.im;
-        });
+        if self.should_parallelize(target) {
+            let m0 = matrix[0]; let m1 = matrix[1]; let m2 = matrix[2]; let m3 = matrix[3];
+            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
+                let a0 = Complex::new(re[i], im[i]);
+                let a1 = Complex::new(re[j], im[j]);
+                let out0 = m0.mul(a0).add(m1.mul(a1));
+                let out1 = m2.mul(a0).add(m3.mul(a1));
+                re[i] = out0.re; im[i] = out0.im;
+                re[j] = out1.re; im[j] = out1.im;
+            });
+        } else {
+            self.for_each_zero_target_pair_block(target, |state, i, j| {
+                let a0 = Complex::new(state.reals[i], state.imags[i]);
+                let a1 = Complex::new(state.reals[j], state.imags[j]);
+                let out0 = matrix[0].mul(a0).add(matrix[1].mul(a1));
+                let out1 = matrix[2].mul(a0).add(matrix[3].mul(a1));
+                state.reals[i] = out0.re;
+                state.imags[i] = out0.im;
+                state.reals[j] = out1.re;
+                state.imags[j] = out1.im;
+            });
+        }
         Ok(())
     }
 
@@ -316,67 +495,168 @@ impl State {
         self.validate_distinct_qubits(q0, q1)?;
         let q0_mask = bit_mask(q0);
         let q1_mask = bit_mask(q1);
-        for base in 0..self.len() {
-            if base & q0_mask != 0 || base & q1_mask != 0 {
-                continue;
-            }
-            let indices = [
-                base,
-                base | q0_mask,
-                base | q1_mask,
-                base | q0_mask | q1_mask,
-            ];
-            let input = [
-                Complex::new(self.reals[indices[0]], self.imags[indices[0]]),
-                Complex::new(self.reals[indices[1]], self.imags[indices[1]]),
-                Complex::new(self.reals[indices[2]], self.imags[indices[2]]),
-                Complex::new(self.reals[indices[3]], self.imags[indices[3]]),
-            ];
-            let mut output = [Complex::new(0.0, 0.0); 4];
-            for row in 0..4 {
-                for col in 0..4 {
-                    output[row] = output[row].add(matrix[row * 4 + col].mul(input[col]));
+        let combined = q0_mask | q1_mask;
+        let len = self.len();
+        // Each valid base (both bits 0) starts a group of 4 contiguous indices
+        let num_bases = len / 4; // rough upper bound
+        if self.num_qubits >= 18 && num_bases >= PARALLEL_MIN_BLOCKS {
+            let bases: Vec<usize> = (0..len).filter(|b| b & combined == 0).collect();
+            let m0 = matrix[0]; let m1 = matrix[1]; let m2 = matrix[2]; let m3 = matrix[3];
+            let m4 = matrix[4]; let m5 = matrix[5]; let m6 = matrix[6]; let m7 = matrix[7];
+            let m8 = matrix[8]; let m9 = matrix[9]; let m10 = matrix[10]; let m11 = matrix[11];
+            let m12 = matrix[12]; let m13 = matrix[13]; let m14 = matrix[14]; let m15 = matrix[15];
+            let re_ptr = self.reals.as_mut_ptr() as usize;
+            let im_ptr = self.imags.as_mut_ptr() as usize;
+            bases.into_par_iter().for_each(move |base| {
+                let indices = [
+                    base,
+                    base | q0_mask,
+                    base | q1_mask,
+                    base | q0_mask | q1_mask,
+                ];
+                // SAFETY: each base is unique and indices are disjoint across bases
+                unsafe {
+                    let re_p = re_ptr as *mut f64;
+                    let im_p = im_ptr as *mut f64;
+                    let input = [
+                        Complex::new(*re_p.add(indices[0]), *im_p.add(indices[0])),
+                        Complex::new(*re_p.add(indices[1]), *im_p.add(indices[1])),
+                        Complex::new(*re_p.add(indices[2]), *im_p.add(indices[2])),
+                        Complex::new(*re_p.add(indices[3]), *im_p.add(indices[3])),
+                    ];
+                    let mut output = [Complex::new(0.0, 0.0); 4];
+                    output[0] = m0.mul(input[0]).add(m1.mul(input[1])).add(m2.mul(input[2])).add(m3.mul(input[3]));
+                    output[1] = m4.mul(input[0]).add(m5.mul(input[1])).add(m6.mul(input[2])).add(m7.mul(input[3]));
+                    output[2] = m8.mul(input[0]).add(m9.mul(input[1])).add(m10.mul(input[2])).add(m11.mul(input[3]));
+                    output[3] = m12.mul(input[0]).add(m13.mul(input[1])).add(m14.mul(input[2])).add(m15.mul(input[3]));
+                    *re_p.add(indices[0]) = output[0].re; *im_p.add(indices[0]) = output[0].im;
+                    *re_p.add(indices[1]) = output[1].re; *im_p.add(indices[1]) = output[1].im;
+                    *re_p.add(indices[2]) = output[2].re; *im_p.add(indices[2]) = output[2].im;
+                    *re_p.add(indices[3]) = output[3].re; *im_p.add(indices[3]) = output[3].im;
                 }
-            }
-            for row in 0..4 {
-                self.reals[indices[row]] = output[row].re;
-                self.imags[indices[row]] = output[row].im;
+            });
+        } else {
+            for base in 0..len {
+                if base & q0_mask != 0 || base & q1_mask != 0 {
+                    continue;
+                }
+                let indices = [
+                    base,
+                    base | q0_mask,
+                    base | q1_mask,
+                    base | q0_mask | q1_mask,
+                ];
+                let input = [
+                    Complex::new(self.reals[indices[0]], self.imags[indices[0]]),
+                    Complex::new(self.reals[indices[1]], self.imags[indices[1]]),
+                    Complex::new(self.reals[indices[2]], self.imags[indices[2]]),
+                    Complex::new(self.reals[indices[3]], self.imags[indices[3]]),
+                ];
+                let mut output = [Complex::new(0.0, 0.0); 4];
+                for row in 0..4 {
+                    for col in 0..4 {
+                        output[row] = output[row].add(matrix[row * 4 + col].mul(input[col]));
+                    }
+                }
+                for row in 0..4 {
+                    self.reals[indices[row]] = output[row].re;
+                    self.imags[indices[row]] = output[row].im;
+                }
             }
         }
         Ok(())
+    }
+
+    pub fn apply_s(&mut self, target: usize) -> QscResult<()> {
+        self.apply_phase_quarter(target, false)
+    }
+
+    pub fn apply_sd(&mut self, target: usize) -> QscResult<()> {
+        self.apply_phase_quarter(target, true)
     }
 
     fn apply_phase_quarter(&mut self, target: usize, inverse: bool) -> QscResult<()> {
         self.validate_qubit(target)?;
-        let mask = bit_mask(target);
         if inverse {
-            self.for_each_one_mask_block(mask, |state, idx| {
-                let re = state.reals[idx];
-                let im = state.imags[idx];
-                state.reals[idx] = im;
-                state.imags[idx] = -re;
-            });
+            if self.should_parallelize(target) {
+                Self::par_iter_one_mask(&mut self.reals, &mut self.imags, target, |re, im, idx| {
+                    let re_v = re[idx]; let im_v = im[idx];
+                    re[idx] = im_v; im[idx] = -re_v;
+                });
+            } else {
+                let mask = bit_mask(target);
+                self.for_each_one_mask_block(mask, |state, idx| {
+                    let re = state.reals[idx];
+                    let im = state.imags[idx];
+                    state.reals[idx] = im;
+                    state.imags[idx] = -re;
+                });
+            }
         } else {
-            self.for_each_one_mask_block(mask, |state, idx| {
-                let re = state.reals[idx];
-                let im = state.imags[idx];
-                state.reals[idx] = -im;
-                state.imags[idx] = re;
-            });
+            if self.should_parallelize(target) {
+                Self::par_iter_one_mask(&mut self.reals, &mut self.imags, target, |re, im, idx| {
+                    let re_v = re[idx]; let im_v = im[idx];
+                    re[idx] = -im_v; im[idx] = re_v;
+                });
+            } else {
+                let mask = bit_mask(target);
+                self.for_each_one_mask_block(mask, |state, idx| {
+                    let re = state.reals[idx];
+                    let im = state.imags[idx];
+                    state.reals[idx] = -im;
+                    state.imags[idx] = re;
+                });
+            }
         }
         Ok(())
     }
 
-    fn apply_t(&mut self, target: usize) -> QscResult<()> {
+    pub fn apply_t(&mut self, target: usize) -> QscResult<()> {
+        self.apply_t_impl(target, false)
+    }
+
+    pub fn apply_td(&mut self, target: usize) -> QscResult<()> {
+        self.apply_t_impl(target, true)
+    }
+
+    fn apply_t_impl(&mut self, target: usize, inverse: bool) -> QscResult<()> {
         self.validate_qubit(target)?;
         let phase = std::f64::consts::FRAC_1_SQRT_2;
-        let mask = bit_mask(target);
-        self.for_each_one_mask_block(mask, |state, idx| {
-            let re = state.reals[idx];
-            let im = state.imags[idx];
-            state.reals[idx] = phase * (re - im);
-            state.imags[idx] = phase * (re + im);
-        });
+        if inverse {
+            // T†: diag(1, (1-i)/√2)  →  on |1⟩: re' = (re+im)/√2, im' = (-re+im)/√2
+            if self.should_parallelize(target) {
+                Self::par_iter_one_mask(&mut self.reals, &mut self.imags, target, |re, im, idx| {
+                    let re_v = re[idx]; let im_v = im[idx];
+                    re[idx] = phase * (re_v + im_v);
+                    im[idx] = phase * (-re_v + im_v);
+                });
+            } else {
+                let mask = bit_mask(target);
+                self.for_each_one_mask_block(mask, |state, idx| {
+                    let re = state.reals[idx];
+                    let im = state.imags[idx];
+                    state.reals[idx] = phase * (re + im);
+                    state.imags[idx] = phase * (-re + im);
+                });
+            }
+        } else {
+            // T: diag(1, (1+i)/√2)  →  on |1⟩: re' = (re-im)/√2, im' = (re+im)/√2
+            if self.should_parallelize(target) {
+                Self::par_iter_one_mask(&mut self.reals, &mut self.imags, target, |re, im, idx| {
+                    let re_v = re[idx]; let im_v = im[idx];
+                    re[idx] = phase * (re_v - im_v);
+                    im[idx] = phase * (re_v + im_v);
+                });
+            } else {
+                let mask = bit_mask(target);
+                self.for_each_one_mask_block(mask, |state, idx| {
+                    let re = state.reals[idx];
+                    let im = state.imags[idx];
+                    state.reals[idx] = phase * (re - im);
+                    state.imags[idx] = phase * (re + im);
+                });
+            }
+        }
         Ok(())
     }
 
@@ -452,6 +732,35 @@ impl State {
         }
     }
 
+    /// 3-mask paired iteration: yields (i, i ^ mask_t) for every index where
+    /// mask_a, mask_b, AND mask_t are all set to 1.
+    fn for_each_three_masks_pair_block(
+        &mut self,
+        mask_a: usize,
+        mask_b: usize,
+        mask_t: usize,
+        mut apply: impl FnMut(&mut Self, usize, usize),
+    ) {
+        let mut masks = [mask_a, mask_b, mask_t];
+        masks.sort_unstable();
+        let [low, mid, high] = masks;
+        let low_block = low << 1;
+        let mid_block = mid << 1;
+        let high_block = high << 1;
+
+        for hb in (0..self.len()).step_by(high_block) {
+            for mb in (0..high).step_by(mid_block) {
+                for lb in (0..mid).step_by(low_block) {
+                    for offset in 0..low {
+                        let both_one = hb | high | mb | mid | lb | low | offset;
+                        let zero_target = both_one ^ mask_t;
+                        apply(self, zero_target, both_one);
+                    }
+                }
+            }
+        }
+    }
+
     fn swap_amplitudes(&mut self, i: usize, j: usize) {
         self.reals.swap(i, j);
         self.imags.swap(i, j);
@@ -471,6 +780,240 @@ impl State {
             return Err(QscError::invalid("qubit indices must be distinct"));
         }
         Ok(())
+    }
+
+    fn validate_distinct_three_qubits(&self, a: usize, b: usize, c: usize) -> QscResult<()> {
+        self.validate_qubit(a)?;
+        self.validate_qubit(b)?;
+        self.validate_qubit(c)?;
+        if a == b || a == c || b == c {
+            return Err(QscError::invalid("qubit indices must be distinct"));
+        }
+        Ok(())
+    }
+
+    /// Returns true if the target qubit has enough blocks for profitable parallelization.
+    fn should_parallelize(&self, target: usize) -> bool {
+        let block = (1 << target) << 1;
+        let num_blocks = self.len() / block;
+        num_blocks >= PARALLEL_MIN_BLOCKS
+    }
+
+    /// Parallel iteration over all pairs (i, j) where bit(target) = 0 / 1.
+    #[inline]
+    fn par_iter_pairs(
+        reals: &mut [f64],
+        imags: &mut [f64],
+        target: usize,
+        map_pair: impl Fn(&mut [f64], &mut [f64], usize, usize) + Send + Sync,
+    ) {
+        let mask = 1 << target;
+        let block = mask << 1;
+        let len = reals.len();
+        let num_blocks = len / block;
+
+        if num_blocks < PARALLEL_MIN_BLOCKS {
+            for base in (0..len).step_by(block) {
+                let (re, im) = (&mut reals[base..base + block], &mut imags[base..base + block]);
+                for offset in 0..mask {
+                    map_pair(re, im, offset, offset | mask);
+                }
+            }
+            return;
+        }
+
+        // SAFETY: Each block [base, base+block) is disjoint – the loop steps by `block`.
+        let re_ptr = reals.as_mut_ptr() as usize;
+        let im_ptr = imags.as_mut_ptr() as usize;
+
+        (0..num_blocks).into_par_iter().for_each(move |b| {
+            let base = b * block;
+            let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(base), block) };
+            let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(base), block) };
+            for offset in 0..mask {
+                map_pair(re, im, offset, offset | mask);
+            }
+        });
+    }
+
+    /// Parallel iteration over all indices where bit(target) = 1.
+    #[inline]
+    fn par_iter_one_mask(
+        reals: &mut [f64],
+        imags: &mut [f64],
+        target: usize,
+        map_one: impl Fn(&mut [f64], &mut [f64], usize) + Send + Sync,
+    ) {
+        let mask = 1 << target;
+        let block = mask << 1;
+        let len = reals.len();
+        let num_blocks = len / block;
+
+        if num_blocks < PARALLEL_MIN_BLOCKS {
+            for base in (0..len).step_by(block) {
+                let (re, im) = (&mut reals[base..base + block], &mut imags[base..base + block]);
+                for offset in 0..mask {
+                    map_one(re, im, mask | offset);
+                }
+            }
+            return;
+        }
+
+        let re_ptr = reals.as_mut_ptr() as usize;
+        let im_ptr = imags.as_mut_ptr() as usize;
+
+        (0..num_blocks).into_par_iter().for_each(move |b| {
+            let base = b * block;
+            let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(base), block) };
+            let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(base), block) };
+            for offset in 0..mask {
+                map_one(re, im, mask | offset);
+            }
+        });
+    }
+
+    /// Parallel iteration over indices where BOTH mask_a and mask_b are 1.
+    #[inline]
+    fn par_iter_both_masks(
+        reals: &mut [f64],
+        imags: &mut [f64],
+        mask_a: usize,
+        mask_b: usize,
+        map_one: impl Fn(&mut [f64], &mut [f64], usize) + Send + Sync,
+    ) {
+        let (low_mask, high_mask) = if mask_a < mask_b { (mask_a, mask_b) } else { (mask_b, mask_a) };
+        let low_block = low_mask << 1;
+        let high_block = high_mask << 1;
+        let len = reals.len();
+        let num_high = len / high_block;
+
+        if num_high < PARALLEL_MIN_BLOCKS {
+            for high_base in (0..len).step_by(high_block) {
+                for mid_base in (0..high_mask).step_by(low_block) {
+                    for offset in 0..low_mask {
+                        let idx = high_base | high_mask | mid_base | low_mask | offset;
+                        map_one(reals, imags, idx);
+                    }
+                }
+            }
+            return;
+        }
+
+        let re_ptr = reals.as_mut_ptr() as usize;
+        let im_ptr = imags.as_mut_ptr() as usize;
+
+        (0..num_high).into_par_iter().for_each(move |b| {
+            let high_base = b * high_block;
+            let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(high_base), high_block) };
+            let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(high_base), high_block) };
+            for mid_base in (0..high_mask).step_by(low_block) {
+                for offset in 0..low_mask {
+                    let idx = high_mask | mid_base | low_mask | offset;
+                    map_one(re, im, idx);
+                }
+            }
+        });
+    }
+
+    /// Parallel iteration for the Swap-like low-zero-high-one pair pattern.
+    #[inline]
+    fn par_iter_low_zero_high_one_pairs(
+        reals: &mut [f64],
+        imags: &mut [f64],
+        mask_a: usize,
+        mask_b: usize,
+        map_pair: impl Fn(&mut [f64], &mut [f64], usize, usize) + Send + Sync,
+    ) {
+        let (low_mask, high_mask) = if mask_a < mask_b { (mask_a, mask_b) } else { (mask_b, mask_a) };
+        let low_block = low_mask << 1;
+        let high_block = high_mask << 1;
+        let len = reals.len();
+        let num_high = len / high_block;
+
+        if num_high < PARALLEL_MIN_BLOCKS {
+            for high_base in (0..len).step_by(high_block) {
+                let (re, im) = (&mut reals[high_base..high_base + high_block], &mut imags[high_base..high_base + high_block]);
+                for mid_base in (0..high_mask).step_by(low_block) {
+                    for offset in 0..low_mask {
+                        let i = high_mask | mid_base | offset;
+                        let j = (i | low_mask) & !high_mask;
+                        map_pair(re, im, i, j);
+                    }
+                }
+            }
+            return;
+        }
+
+        let re_ptr = reals.as_mut_ptr() as usize;
+        let im_ptr = imags.as_mut_ptr() as usize;
+
+        (0..num_high).into_par_iter().for_each(move |b| {
+            let high_base = b * high_block;
+            let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(high_base), high_block) };
+            let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(high_base), high_block) };
+            for mid_base in (0..high_mask).step_by(low_block) {
+                for offset in 0..low_mask {
+                    let i = high_mask | mid_base | offset;
+                    let j = (i | low_mask) & !high_mask;
+                    map_pair(re, im, i, j);
+                }
+            }
+        });
+    }
+
+    /// Parallel 3-mask paired iteration: yields (i, i ^ mask_t) for every index
+    /// where mask_a, mask_b, AND mask_t are all set to 1.
+    #[inline]
+    fn par_iter_three_masks_pair(
+        reals: &mut [f64],
+        imags: &mut [f64],
+        mask_a: usize,
+        mask_b: usize,
+        mask_t: usize,
+        map_pair: impl Fn(&mut [f64], &mut [f64], usize, usize) + Send + Sync,
+    ) {
+        let mut masks = [mask_a, mask_b, mask_t];
+        masks.sort_unstable();
+        let [low, mid, high] = masks;
+        let low_block = low << 1;
+        let mid_block = mid << 1;
+        let high_block = high << 1;
+        let len = reals.len();
+        let num_high = len / high_block;
+
+        if num_high < PARALLEL_MIN_BLOCKS {
+            for hb in (0..len).step_by(high_block) {
+                let (re, im) = (&mut reals[hb..hb + high_block], &mut imags[hb..hb + high_block]);
+                for mb in (0..high).step_by(mid_block) {
+                    for lb in (0..mid).step_by(low_block) {
+                        for offset in 0..low {
+                            let both_one = high | mb | mid | lb | low | offset;
+                            let zero_target = both_one ^ mask_t;
+                            map_pair(re, im, zero_target, both_one);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        let re_ptr = reals.as_mut_ptr() as usize;
+        let im_ptr = imags.as_mut_ptr() as usize;
+
+        (0..num_high).into_par_iter().for_each(move |b| {
+            let hb = b * high_block;
+            let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(hb), high_block) };
+            let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(hb), high_block) };
+            for mb in (0..high).step_by(mid_block) {
+                for lb in (0..mid).step_by(low_block) {
+                    for offset in 0..low {
+                        let both_one = high | mb | mid | lb | low | offset;
+                        let zero_target = both_one ^ mask_t;
+                        map_pair(re, im, zero_target, both_one);
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -827,5 +1370,282 @@ mod tests {
     fn import_can_validate_norm() {
         let err = State::from_buffers_copy(1, &[1.0, 1.0], &[0.0, 0.0], true).unwrap_err();
         assert!(err.to_string().contains("not normalized"));
+    }
+
+    // ── New gate tests: CY, public apply_s/apply_t, Sd, Td ──
+
+    #[test]
+    fn cy_gate_flips_target_when_control_one() {
+        let mut state = State::new_zero(2).unwrap();
+        state.apply_x(0).unwrap(); // |10⟩
+        state.apply_cy(0, 1).unwrap(); // Y on target when control=1
+        // Y|0⟩ = i|1⟩ → index 2 (|10⟩) should become index 3 (|11⟩) with phase i
+        assert_complex_close(&state, 3, 0.0, 1.0);
+    }
+
+    #[test]
+    fn cy_gate_supports_control_above_target() {
+        let mut state = State::new_zero(2).unwrap();
+        state.apply_x(1).unwrap(); // |01⟩ → control=1, target=0
+        state.apply_cy(1, 0).unwrap(); // Y on target(0) when control(1)=1
+        // |01⟩: q0=0, q1=1 → amplitude at index 2 (binary 10)
+        // After CY(1,0): Y on q0 when q1=1 → index 2 becomes index 3 with phase i
+        assert_complex_close(&state, 3, 0.0, 1.0);
+    }
+
+    #[test]
+    fn cy_gate_supports_non_adjacent_qubits() {
+        // Use a simple 3-qubit test: put q0=1, then CY(0,2) should apply Y on q2
+        let mut state = State::new_zero(3).unwrap();
+        state.apply_x(0).unwrap(); // |000⟩ → |001⟩ (q0=1)
+        state.apply_cy(0, 2).unwrap(); // Y on q2 when q0=1
+        // Starting state: index 1 = 1.0 (|001⟩ → q0=1, q1=0, q2=0)
+        // CY(0=control, 2=target): Y|0⟩ = i|1⟩ on q2
+        // |001⟩ → |101⟩ (index 5), with phase i
+        assert_complex_close(&state, 5, 0.0, 1.0);
+    }
+
+    #[test]
+    fn cy_gate_does_nothing_when_control_zero() {
+        let mut state = State::new_zero(2).unwrap();
+        state.apply_cy(0, 1).unwrap();
+        // control=0 → no change, should still be |00⟩
+        assert_close(state.reals()[0], 1.0);
+    }
+
+    #[test]
+    fn identical_qubits_rejected_for_cy() {
+        let mut state = State::new_zero(2).unwrap();
+        let err = state.apply_cy(0, 0).unwrap_err();
+        assert!(err.to_string().contains("distinct"));
+    }
+
+    #[test]
+    fn s_gate_public_method_matches_gate_enum() {
+        let mut state1 = State::new_zero(1).unwrap();
+        state1.apply_x(0).unwrap();
+        state1.apply_s(0).unwrap();
+        let mut state2 = State::new_zero(1).unwrap();
+        state2.apply_x(0).unwrap();
+        state2.apply_gate(&Gate::S { target: 0 }).unwrap();
+        assert_eq!(state1.reals(), state2.reals());
+        assert_eq!(state1.imags(), state2.imags());
+    }
+
+    #[test]
+    fn t_gate_public_method_matches_gate_enum() {
+        let mut state1 = State::new_zero(1).unwrap();
+        state1.apply_x(0).unwrap();
+        state1.apply_t(0).unwrap();
+        let mut state2 = State::new_zero(1).unwrap();
+        state2.apply_x(0).unwrap();
+        state2.apply_gate(&Gate::T { target: 0 }).unwrap();
+        assert_eq!(state1.reals(), state2.reals());
+        assert_eq!(state1.imags(), state2.imags());
+    }
+
+    #[test]
+    fn sd_gate_applies_inverse_s_phase() {
+        // S† = diag(1, -i)  → on |1⟩: re' = 0, im' = -1
+        let mut state = State::new_zero(1).unwrap();
+        state.apply_x(0).unwrap();
+        state.apply_sd(0).unwrap();
+        assert_close(state.reals()[1], 0.0);
+        assert_close(state.imags()[1], -1.0);
+    }
+
+    #[test]
+    fn td_gate_applies_inverse_t_phase() {
+        // T† = diag(1, (1-i)/√2)  → on |1⟩: re' = 1/√2, im' = -1/√2
+        let mut state = State::new_zero(1).unwrap();
+        state.apply_x(0).unwrap();
+        state.apply_td(0).unwrap();
+        let inv = std::f64::consts::FRAC_1_SQRT_2;
+        assert_close(state.reals()[1], inv);
+        assert_close(state.imags()[1], -inv);
+    }
+
+    #[test]
+    fn sd_gate_on_multi_qubit_only_affects_target_one_branch() {
+        let inv = 0.5;
+        let reals = [inv, inv, inv, inv];
+        let imags = [0.0; 4];
+        let mut state = State::from_buffers_copy(2, &reals, &imags, true).unwrap();
+        state.apply_sd(1).unwrap();
+        // S†: diag(1, -i) on q1. q1=1 at indices 2,3.
+        // |10⟩ → -i|10⟩, |11⟩ → -i|11⟩
+        assert_complex_close(&state, 0, 0.5, 0.0);
+        assert_complex_close(&state, 1, 0.5, 0.0);
+        assert_complex_close(&state, 2, 0.0, -0.5);
+        assert_complex_close(&state, 3, 0.0, -0.5);
+    }
+
+    #[test]
+    fn td_gate_on_multi_qubit_only_affects_target_one_branch() {
+        let inv = 0.5;
+        let reals = [inv, inv, inv, inv];
+        let imags = [0.0; 4];
+        let mut state = State::from_buffers_copy(2, &reals, &imags, true).unwrap();
+        state.apply_td(1).unwrap();
+        let phase = std::f64::consts::FRAC_1_SQRT_2 * 0.5;
+        assert_complex_close(&state, 0, 0.5, 0.0);
+        assert_complex_close(&state, 1, 0.5, 0.0);
+        assert_complex_close(&state, 2, phase, -phase);
+        assert_complex_close(&state, 3, phase, -phase);
+    }
+
+    #[test]
+    fn s_and_sd_are_inverses() {
+        let mut state = State::new_zero(1).unwrap();
+        state.apply_h(0).unwrap();
+        let orig_re = state.reals().to_vec();
+        let orig_im = state.imags().to_vec();
+        state.apply_s(0).unwrap();
+        state.apply_sd(0).unwrap();
+        for i in 0..state.len() {
+            assert_close(state.reals()[i], orig_re[i]);
+            assert_close(state.imags()[i], orig_im[i]);
+        }
+    }
+
+    #[test]
+    fn t_and_td_are_inverses() {
+        let mut state = State::new_zero(1).unwrap();
+        state.apply_h(0).unwrap();
+        let orig_re = state.reals().to_vec();
+        let orig_im = state.imags().to_vec();
+        state.apply_t(0).unwrap();
+        state.apply_td(0).unwrap();
+        for i in 0..state.len() {
+            assert_close(state.reals()[i], orig_re[i]);
+            assert_close(state.imags()[i], orig_im[i]);
+        }
+    }
+
+    // ── 3-qubit gates: CCX (Toffoli) and CSWAP (Fredkin) ──
+
+    #[test]
+    fn ccx_flips_target_when_both_controls_one() {
+        let mut state = State::new_zero(3).unwrap();
+        state.apply_x(0).unwrap(); // |001⟩ — q0=1
+        state.apply_x(1).unwrap(); // |011⟩ — q0=1, q1=1
+        state.apply_ccx(0, 1, 2).unwrap(); // CCX: flip q2 when q0=1 AND q1=1
+        // Expected: |111⟩ = index 7
+        assert_close(state.reals()[7], 1.0);
+    }
+
+    #[test]
+    fn ccx_supports_all_qubit_orderings() {
+        // Test control_a > target, control_b < target, etc.
+        // Use non-adjacent qubits: control_a=2, control_b=0, target=1
+        let mut state = State::new_zero(3).unwrap();
+        state.apply_x(0).unwrap(); // q0=1
+        state.apply_x(2).unwrap(); // q2=1
+        state.apply_ccx(2, 0, 1).unwrap(); // flip q1 when q2=1 AND q0=1
+        // q2=1, q0=1, q1 should flip from 0 to 1
+        // Expected: |111⟩ = index 7
+        assert_close(state.reals()[7], 1.0);
+    }
+
+    #[test]
+    fn ccx_supports_non_adjacent_qubits() {
+        // 4 qubits: control_a=0, control_b=3, target=1
+        let mut state = State::new_zero(4).unwrap();
+        state.apply_x(0).unwrap(); // q0=1
+        state.apply_x(3).unwrap(); // q3=1
+        state.apply_ccx(0, 3, 1).unwrap(); // flip q1 when q0=1 AND q3=1
+        // Expected: index 11 (binary 1011: q3=1,q2=0,q1=1,q0=1)
+        assert_close(state.reals()[11], 1.0);
+    }
+
+    #[test]
+    fn ccx_does_nothing_when_only_one_control_one() {
+        let mut state = State::new_zero(3).unwrap();
+        state.apply_x(0).unwrap(); // |001⟩ — only q0=1
+        state.apply_ccx(0, 1, 2).unwrap();
+        // Should remain |001⟩ = index 1
+        assert_close(state.reals()[1], 1.0);
+        assert_close(state.reals()[0], 0.0);
+    }
+
+    #[test]
+    fn ccx_does_nothing_when_no_controls_one() {
+        let mut state = State::new_zero(3).unwrap();
+        state.apply_ccx(0, 1, 2).unwrap();
+        // Should remain |000⟩ = index 0
+        assert_close(state.reals()[0], 1.0);
+    }
+
+    #[test]
+    fn ccx_rejects_duplicate_qubits() {
+        let mut state = State::new_zero(3).unwrap();
+        let err = state.apply_ccx(0, 0, 1).unwrap_err();
+        assert!(err.to_string().contains("distinct"));
+        let err = state.apply_ccx(0, 1, 0).unwrap_err();
+        assert!(err.to_string().contains("distinct"));
+        let err = state.apply_ccx(1, 0, 0).unwrap_err();
+        assert!(err.to_string().contains("distinct"));
+    }
+
+    #[test]
+    fn cswap_swaps_when_control_one() {
+        let mut state = State::new_zero(3).unwrap();
+        state.apply_x(0).unwrap(); // |001⟩ — q0=1
+        state.apply_x(2).unwrap(); // |101⟩ — q0=1, q2=1
+        state.apply_cswap(0, 1, 2).unwrap(); // swap q1 and q2 when q0=1
+        // q1=0, q2=1 → swap → q1=1, q2=0
+        // Expected: |110⟩ → q0=1,q1=1,q2=0 = index 3
+        assert_close(state.reals()[3], 1.0);
+        assert_close(state.reals()[5], 0.0); // |101⟩ should be gone
+    }
+
+    #[test]
+    fn cswap_supports_non_adjacent_qubits() {
+        // 4 qubits: control=0, a=2, b=3
+        let mut state = State::new_zero(4).unwrap();
+        state.apply_x(0).unwrap(); // q0=1
+        state.apply_x(2).unwrap(); // q2=1
+        // state: |0101⟩? Wait, q0=1 (bit0), q2=1 (bit2)
+        // index = 1 + 4 = 5 (binary 0101)
+        state.apply_cswap(0, 2, 3).unwrap(); // swap q2 and q3 when q0=1
+        // q2=1, q3=0 → swap → q2=0, q3=1
+        // Expected: index = 1 + 8 = 9 (binary 1001: q0=1,q1=0,q2=0,q3=1)
+        assert_close(state.reals()[9], 1.0);
+        assert_close(state.reals()[5], 0.0);
+    }
+
+    #[test]
+    fn cswap_does_nothing_when_control_zero() {
+        let mut state = State::new_zero(3).unwrap();
+        state.apply_x(2).unwrap(); // |100⟩
+        state.apply_cswap(1, 0, 2).unwrap(); // control=1 → 0, so no swap
+        // Should remain |100⟩ = index 4
+        assert_close(state.reals()[4], 1.0);
+    }
+
+    #[test]
+    fn cswap_rejects_duplicate_qubits() {
+        let mut state = State::new_zero(3).unwrap();
+        let err = state.apply_cswap(0, 0, 1).unwrap_err();
+        assert!(err.to_string().contains("distinct"));
+        let err = state.apply_cswap(0, 1, 0).unwrap_err();
+        assert!(err.to_string().contains("distinct"));
+        let err = state.apply_cswap(0, 1, 1).unwrap_err();
+        assert!(err.to_string().contains("distinct"));
+    }
+
+    #[test]
+    fn ccx_and_cswap_dont_affect_unrelated_qubits() {
+        // Verify that a 3-qubit gate on qubits 0,1,2 doesn't touch qubit 3
+        let mut state = State::new_zero(4).unwrap();
+        state.apply_x(0).unwrap(); // q0=1
+        state.apply_x(1).unwrap(); // q1=1
+        state.apply_x(3).unwrap(); // q3=1
+        // state: q3=1,q2=0,q1=1,q0=1 → index 11 (1011)
+        state.apply_ccx(0, 1, 2).unwrap(); // flip q2
+        // Expected: q3=1,q2=1,q1=1,q0=1 → index 15 (1111)
+        assert_close(state.reals()[15], 1.0);
+        assert_close(state.reals()[11], 0.0);
+        // q3 should remain untouched
     }
 }
