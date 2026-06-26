@@ -1,5 +1,6 @@
 use crate::{Complex, Gate, QscError, QscResult};
 
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 
 const NORMALIZATION_TOLERANCE: f64 = 1e-9;
@@ -495,11 +496,12 @@ impl State {
         self.validate_distinct_qubits(q0, q1)?;
         let q0_mask = bit_mask(q0);
         let q1_mask = bit_mask(q1);
-        let combined = q0_mask | q1_mask;
         let len = self.len();
-        // Each valid base (both bits 0) starts a group of 4 contiguous indices
-        let num_bases = len / 4; // rough upper bound
-        if self.num_qubits >= 18 && num_bases >= PARALLEL_MIN_BLOCKS {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let combined = q0_mask | q1_mask;
+            let num_bases = len / 4; // rough upper bound
+            if self.num_qubits >= 18 && num_bases >= PARALLEL_MIN_BLOCKS {
             let bases: Vec<usize> = (0..len).filter(|b| b & combined == 0).collect();
             let m0 = matrix[0]; let m1 = matrix[1]; let m2 = matrix[2]; let m3 = matrix[3];
             let m4 = matrix[4]; let m5 = matrix[5]; let m6 = matrix[6]; let m7 = matrix[7];
@@ -535,33 +537,34 @@ impl State {
                     *re_p.add(indices[3]) = output[3].re; *im_p.add(indices[3]) = output[3].im;
                 }
             });
-        } else {
-            for base in 0..len {
-                if base & q0_mask != 0 || base & q1_mask != 0 {
-                    continue;
+            return Ok(());
+        }
+        }
+        for base in 0..len {
+            if base & q0_mask != 0 || base & q1_mask != 0 {
+                continue;
+            }
+            let indices = [
+                base,
+                base | q0_mask,
+                base | q1_mask,
+                base | q0_mask | q1_mask,
+            ];
+            let input = [
+                Complex::new(self.reals[indices[0]], self.imags[indices[0]]),
+                Complex::new(self.reals[indices[1]], self.imags[indices[1]]),
+                Complex::new(self.reals[indices[2]], self.imags[indices[2]]),
+                Complex::new(self.reals[indices[3]], self.imags[indices[3]]),
+            ];
+            let mut output = [Complex::new(0.0, 0.0); 4];
+            for row in 0..4 {
+                for col in 0..4 {
+                    output[row] = output[row].add(matrix[row * 4 + col].mul(input[col]));
                 }
-                let indices = [
-                    base,
-                    base | q0_mask,
-                    base | q1_mask,
-                    base | q0_mask | q1_mask,
-                ];
-                let input = [
-                    Complex::new(self.reals[indices[0]], self.imags[indices[0]]),
-                    Complex::new(self.reals[indices[1]], self.imags[indices[1]]),
-                    Complex::new(self.reals[indices[2]], self.imags[indices[2]]),
-                    Complex::new(self.reals[indices[3]], self.imags[indices[3]]),
-                ];
-                let mut output = [Complex::new(0.0, 0.0); 4];
-                for row in 0..4 {
-                    for col in 0..4 {
-                        output[row] = output[row].add(matrix[row * 4 + col].mul(input[col]));
-                    }
-                }
-                for row in 0..4 {
-                    self.reals[indices[row]] = output[row].re;
-                    self.imags[indices[row]] = output[row].im;
-                }
+            }
+            for row in 0..4 {
+                self.reals[indices[row]] = output[row].re;
+                self.imags[indices[row]] = output[row].im;
             }
         }
         Ok(())
@@ -810,30 +813,33 @@ impl State {
         let mask = 1 << target;
         let block = mask << 1;
         let len = reals.len();
-        let num_blocks = len / block;
 
-        if num_blocks < PARALLEL_MIN_BLOCKS {
-            for base in (0..len).step_by(block) {
-                let (re, im) = (&mut reals[base..base + block], &mut imags[base..base + block]);
-                for offset in 0..mask {
-                    map_pair(re, im, offset, offset | mask);
-                }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let num_blocks = len / block;
+            if num_blocks >= PARALLEL_MIN_BLOCKS {
+                // SAFETY: Each block [base, base+block) is disjoint – the loop steps by `block`.
+                let re_ptr = reals.as_mut_ptr() as usize;
+                let im_ptr = imags.as_mut_ptr() as usize;
+
+                (0..num_blocks).into_par_iter().for_each(move |b| {
+                    let base = b * block;
+                    let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(base), block) };
+                    let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(base), block) };
+                    for offset in 0..mask {
+                        map_pair(re, im, offset, offset | mask);
+                    }
+                });
+                return;
             }
-            return;
         }
 
-        // SAFETY: Each block [base, base+block) is disjoint – the loop steps by `block`.
-        let re_ptr = reals.as_mut_ptr() as usize;
-        let im_ptr = imags.as_mut_ptr() as usize;
-
-        (0..num_blocks).into_par_iter().for_each(move |b| {
-            let base = b * block;
-            let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(base), block) };
-            let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(base), block) };
+        for base in (0..len).step_by(block) {
+            let (re, im) = (&mut reals[base..base + block], &mut imags[base..base + block]);
             for offset in 0..mask {
                 map_pair(re, im, offset, offset | mask);
             }
-        });
+        }
     }
 
     /// Parallel iteration over all indices where bit(target) = 1.
@@ -847,29 +853,32 @@ impl State {
         let mask = 1 << target;
         let block = mask << 1;
         let len = reals.len();
-        let num_blocks = len / block;
 
-        if num_blocks < PARALLEL_MIN_BLOCKS {
-            for base in (0..len).step_by(block) {
-                let (re, im) = (&mut reals[base..base + block], &mut imags[base..base + block]);
-                for offset in 0..mask {
-                    map_one(re, im, mask | offset);
-                }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let num_blocks = len / block;
+            if num_blocks >= PARALLEL_MIN_BLOCKS {
+                let re_ptr = reals.as_mut_ptr() as usize;
+                let im_ptr = imags.as_mut_ptr() as usize;
+
+                (0..num_blocks).into_par_iter().for_each(move |b| {
+                    let base = b * block;
+                    let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(base), block) };
+                    let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(base), block) };
+                    for offset in 0..mask {
+                        map_one(re, im, mask | offset);
+                    }
+                });
+                return;
             }
-            return;
         }
 
-        let re_ptr = reals.as_mut_ptr() as usize;
-        let im_ptr = imags.as_mut_ptr() as usize;
-
-        (0..num_blocks).into_par_iter().for_each(move |b| {
-            let base = b * block;
-            let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(base), block) };
-            let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(base), block) };
+        for base in (0..len).step_by(block) {
+            let (re, im) = (&mut reals[base..base + block], &mut imags[base..base + block]);
             for offset in 0..mask {
                 map_one(re, im, mask | offset);
             }
-        });
+        }
     }
 
     /// Parallel iteration over indices where BOTH mask_a and mask_b are 1.
@@ -885,34 +894,37 @@ impl State {
         let low_block = low_mask << 1;
         let high_block = high_mask << 1;
         let len = reals.len();
-        let num_high = len / high_block;
 
-        if num_high < PARALLEL_MIN_BLOCKS {
-            for high_base in (0..len).step_by(high_block) {
-                for mid_base in (0..high_mask).step_by(low_block) {
-                    for offset in 0..low_mask {
-                        let idx = high_base | high_mask | mid_base | low_mask | offset;
-                        map_one(reals, imags, idx);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let num_high = len / high_block;
+            if num_high >= PARALLEL_MIN_BLOCKS {
+                let re_ptr = reals.as_mut_ptr() as usize;
+                let im_ptr = imags.as_mut_ptr() as usize;
+
+                (0..num_high).into_par_iter().for_each(move |b| {
+                    let high_base = b * high_block;
+                    let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(high_base), high_block) };
+                    let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(high_base), high_block) };
+                    for mid_base in (0..high_mask).step_by(low_block) {
+                        for offset in 0..low_mask {
+                            let idx = high_mask | mid_base | low_mask | offset;
+                            map_one(re, im, idx);
+                        }
                     }
-                }
+                });
+                return;
             }
-            return;
         }
 
-        let re_ptr = reals.as_mut_ptr() as usize;
-        let im_ptr = imags.as_mut_ptr() as usize;
-
-        (0..num_high).into_par_iter().for_each(move |b| {
-            let high_base = b * high_block;
-            let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(high_base), high_block) };
-            let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(high_base), high_block) };
+        for high_base in (0..len).step_by(high_block) {
             for mid_base in (0..high_mask).step_by(low_block) {
                 for offset in 0..low_mask {
-                    let idx = high_mask | mid_base | low_mask | offset;
-                    map_one(re, im, idx);
+                    let idx = high_base | high_mask | mid_base | low_mask | offset;
+                    map_one(reals, imags, idx);
                 }
             }
-        });
+        }
     }
 
     /// Parallel iteration for the Swap-like low-zero-high-one pair pattern.
@@ -928,29 +940,32 @@ impl State {
         let low_block = low_mask << 1;
         let high_block = high_mask << 1;
         let len = reals.len();
-        let num_high = len / high_block;
 
-        if num_high < PARALLEL_MIN_BLOCKS {
-            for high_base in (0..len).step_by(high_block) {
-                let (re, im) = (&mut reals[high_base..high_base + high_block], &mut imags[high_base..high_base + high_block]);
-                for mid_base in (0..high_mask).step_by(low_block) {
-                    for offset in 0..low_mask {
-                        let i = high_mask | mid_base | offset;
-                        let j = (i | low_mask) & !high_mask;
-                        map_pair(re, im, i, j);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let num_high = len / high_block;
+            if num_high >= PARALLEL_MIN_BLOCKS {
+                let re_ptr = reals.as_mut_ptr() as usize;
+                let im_ptr = imags.as_mut_ptr() as usize;
+
+                (0..num_high).into_par_iter().for_each(move |b| {
+                    let high_base = b * high_block;
+                    let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(high_base), high_block) };
+                    let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(high_base), high_block) };
+                    for mid_base in (0..high_mask).step_by(low_block) {
+                        for offset in 0..low_mask {
+                            let i = high_mask | mid_base | offset;
+                            let j = (i | low_mask) & !high_mask;
+                            map_pair(re, im, i, j);
+                        }
                     }
-                }
+                });
+                return;
             }
-            return;
         }
 
-        let re_ptr = reals.as_mut_ptr() as usize;
-        let im_ptr = imags.as_mut_ptr() as usize;
-
-        (0..num_high).into_par_iter().for_each(move |b| {
-            let high_base = b * high_block;
-            let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(high_base), high_block) };
-            let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(high_base), high_block) };
+        for high_base in (0..len).step_by(high_block) {
+            let (re, im) = (&mut reals[high_base..high_base + high_block], &mut imags[high_base..high_base + high_block]);
             for mid_base in (0..high_mask).step_by(low_block) {
                 for offset in 0..low_mask {
                     let i = high_mask | mid_base | offset;
@@ -958,7 +973,7 @@ impl State {
                     map_pair(re, im, i, j);
                 }
             }
-        });
+        }
     }
 
     /// Parallel 3-mask paired iteration: yields (i, i ^ mask_t) for every index
@@ -979,31 +994,34 @@ impl State {
         let mid_block = mid << 1;
         let high_block = high << 1;
         let len = reals.len();
-        let num_high = len / high_block;
 
-        if num_high < PARALLEL_MIN_BLOCKS {
-            for hb in (0..len).step_by(high_block) {
-                let (re, im) = (&mut reals[hb..hb + high_block], &mut imags[hb..hb + high_block]);
-                for mb in (0..high).step_by(mid_block) {
-                    for lb in (0..mid).step_by(low_block) {
-                        for offset in 0..low {
-                            let both_one = high | mb | mid | lb | low | offset;
-                            let zero_target = both_one ^ mask_t;
-                            map_pair(re, im, zero_target, both_one);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let num_high = len / high_block;
+            if num_high >= PARALLEL_MIN_BLOCKS {
+                let re_ptr = reals.as_mut_ptr() as usize;
+                let im_ptr = imags.as_mut_ptr() as usize;
+
+                (0..num_high).into_par_iter().for_each(move |b| {
+                    let hb = b * high_block;
+                    let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(hb), high_block) };
+                    let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(hb), high_block) };
+                    for mb in (0..high).step_by(mid_block) {
+                        for lb in (0..mid).step_by(low_block) {
+                            for offset in 0..low {
+                                let both_one = high | mb | mid | lb | low | offset;
+                                let zero_target = both_one ^ mask_t;
+                                map_pair(re, im, zero_target, both_one);
+                            }
                         }
                     }
-                }
+                });
+                return;
             }
-            return;
         }
 
-        let re_ptr = reals.as_mut_ptr() as usize;
-        let im_ptr = imags.as_mut_ptr() as usize;
-
-        (0..num_high).into_par_iter().for_each(move |b| {
-            let hb = b * high_block;
-            let re = unsafe { std::slice::from_raw_parts_mut((re_ptr as *mut f64).add(hb), high_block) };
-            let im = unsafe { std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(hb), high_block) };
+        for hb in (0..len).step_by(high_block) {
+            let (re, im) = (&mut reals[hb..hb + high_block], &mut imags[hb..hb + high_block]);
             for mb in (0..high).step_by(mid_block) {
                 for lb in (0..mid).step_by(low_block) {
                     for offset in 0..low {
@@ -1013,7 +1031,7 @@ impl State {
                     }
                 }
             }
-        });
+        }
     }
 }
 

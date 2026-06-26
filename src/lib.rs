@@ -1,6 +1,7 @@
 //! Lightweight statevector simulator core.
 
 mod error;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ffi;
 mod gate;
 mod state;
