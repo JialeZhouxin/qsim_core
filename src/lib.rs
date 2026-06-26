@@ -3,6 +3,8 @@
 mod error;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ffi;
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;
 mod gate;
 mod state;
 
