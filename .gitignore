@@ -1,5 +1,7 @@
 /target/
 /.venv/
+/.codegraph/
+/.reasonix/
 /benchmark-results/
 *.egg-info/
 __pycache__/
