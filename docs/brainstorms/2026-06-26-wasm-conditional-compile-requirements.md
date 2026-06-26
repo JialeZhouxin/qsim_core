@@ -12,14 +12,15 @@ qsim_core 的计算内核是纯 Rust 数组运算,平台无关。但唯一的依
 **典型场景** — 量子计算云平台的图形化拖拽界面,小电路(<18 量子比特)让用户自己的浏览器模拟,不经过服务器。
 
 **当前障碍**:
-- `src/state.rs` 有 27 处 `into_par_iter` / `par_iter` 调用,贯穿所有门的应用路径
-- 5 个并行 helper 函数(`par_iter_pairs` / `par_iter_one_mask` / `par_iter_both_masks` / `par_iter_low_zero_high_one_pairs` / `par_iter_three_masks_pair`)直接依赖 rayon
-- `use rayon::prelude::*` 在文件顶层,整个编译单元都引入 rayon 符号
-- 无串行回退开关 — 并行是硬编码在门逻辑里的
+- `src/state.rs` 顶层 `use rayon::prelude::*` 引入 rayon 符号
+- 5 个并行 helper 函数(`par_iter_pairs` / `par_iter_one_mask` / `par_iter_both_masks` / `par_iter_low_zero_high_one_pairs` / `par_iter_three_masks_pair`)直接依赖 rayon,但内部各含串行回退
+- `apply_matrix2` 有 1 处内联 `bases.into_par_iter()`,也有串行 else 分支
+- 共 6 个 rayon 接触点,但每个都已有串行路径
 
 **已有基础**:
-- 每个门已经是 `if should_parallelize { par路径 } else { 串行路径 }` 双路径结构
-- 串行路径(`for_each_*_block` 系列 5 个函数)完整存在,且被小电路(<18 量子比特)测试覆盖
+- 每个 `par_iter_*` helper 内部已有 `num_blocks < PARALLEL_MIN_BLOCKS` 串行回退
+- 每个门的 `else` 分支也有完整串行路径(`for_each_*_block` 系列 5 个函数)
+- 小电路(<18 量子比特)测试已覆盖串行路径
 - `ffi.rs` 是独立 C ABI 层,与计算核心解耦
 - 无 `cfg(target_*)` 平台条件代码,无 `std::thread` 直接调用,无 `web-sys`/`js-sys` 绑定
 
@@ -27,8 +28,8 @@ qsim_core 的计算内核是纯 Rust 数组运算,平台无关。但唯一的依
 
 **阶段一:核心条件编译 + 编译验证**
 
-- R1. `src/state.rs` 中 5 个 `par_iter_*` 函数定义、`should_parallelize` 函数、`use rayon::prelude::*`、`PARALLEL_MIN_BLOCKS` 常量在 `wasm32` 目标下不编译
-- R2. 所有门的并行调用点(22 处 `if should_parallelize` + 5 处 `if num_qubits >= 18`)在 `wasm32` 下走串行 else 分支
+- R1. `src/state.rs` 中 `use rayon::prelude::*` 在 `wasm32` 下不编译;5 个 `par_iter_*` helper 和 `apply_matrix2` 内联 `bases.into_par_iter()` 的并行块在 `wasm32` 下不编译,串行循环作为唯一路径
+- R2. 27 个门的调用点(`if should_parallelize` / `if num_qubits >= 18`)零改动 — 调用方不感知 rayon,helper 内部决定并行/串行
 - R3. `ffi.rs` 整模块在 `wasm32` 下不编译(`lib.rs` 中 `mod ffi` 加 cfg)
 - R4. `Cargo.toml` 中 `rayon` 改为 target-specific 依赖(`[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`),crate-type 不变
 - R5. `cargo build --target wasm32-unknown-unknown --lib` 成功,产出 `.wasm`
@@ -57,13 +58,14 @@ qsim_core 的计算内核是纯 Rust 数组运算,平台无关。但唯一的依
 ## Key Decisions
 
 - [单仓条件编译]: 用 `#[cfg(not(target_arch = "wasm32"))]` 而非 Cargo feature gate 或物理分仓。保证计算逻辑只有一份,两个编译目标共享同一份门定义和测试
-- [编译器驱动审计]: cfg 掉底层符号(par_iter + should_parallelize + use rayon + 常量)后,用 `cargo build --target wasm32` 的报错列表作为调用点修改清单,而非手动 grep 标注。编译器保证不遗漏
+- [helper 内部隔离]: rayon 只在 6 处被触碰。给并行块加 cfg + return,串行循环作为 fallthrough,27 个调用点零改动。比"cfg 底层符号 + 编译器驱动审计 27 处"少 ~30 个改动点
+- [保留死逻辑符号]: `should_parallelize` / `PARALLEL_MIN_BLOCKS` 纯 bool/usize,无 rayon。wasm 下是死逻辑但编译无害。未来若加第二并行后端再提升为 cfg 分发
 - [ffi 整模块排除]: `lib.rs` 的 `mod ffi` 加 cfg,wasm 下整个 C ABI 层不参与编译。消除 `catch_unwind` + `panic=abort` + thread-local 在 wasm 下的潜在问题
 - [阶段分离]: 阶段一(核心编译验证)与阶段二(wasm-bindgen 桥 + 前端集成)解耦。阶段二等阶段一验证通过后单独规划
 
 ## Dependencies / Assumptions
 
-- 串行路径(`for_each_*_block`)的正确性已被现有 55 单元测试覆盖(小电路 <18 量子比特走串行)
+- 串行路径(`for_each_*_block` 和 `par_iter_*` 内部串行回退)的正确性已被现有 55 单元测试覆盖(小电路 <18 量子比特走串行)
 - `wasm32-unknown-unknown` 目标的 rust-std 可通过 `rustup target add` 获取
 - 浏览器小电路(≤20 量子比特)单线程性能足够:2^20 × 16 字节 ≈ 16MB 内存,单线程门应用在交互场景可接受
 
