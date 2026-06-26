@@ -43,8 +43,7 @@ wasm target 下编译 `src/wasm.rs`,native 下不存在。与 `#[cfg(not(target_
 ```rust
 use wasm_bindgen::prelude::*;
 
-use crate::state::{State, CollapseResult};
-use crate::error::QscError;
+use crate::{State, CollapseResult, QscError};
 
 /// JS 可调用的量子态包装。内部持有 Rust `State`,JS 侧不感知内部布局。
 #[wasm_bindgen]
@@ -106,19 +105,28 @@ impl QsimState {
 
     // --- 导出 ---
     /// 概率分布 → Float64Array(长度 2^n)
-    pub fn probabilities(&self) -> Result<Float64Array, JsValue> {
+    ///
+    /// `Vec<f64>` 返回值由 wasm-bindgen 自动转 `Float64Array`,无需 js_sys。
+    pub fn probabilities(&self) -> Result<Vec<f64>, JsValue> {
         let mut buf = vec![0.0; self.inner.len()];
         self.inner.probabilities_into(&mut buf).map_err(err_to_js)?;
-        Ok(Float64Array::from(&buf[..]))
+        Ok(buf)
     }
 
-    /// 状态向量 → [reals, imags](两个 Float64Array,SoA 布局)
-    pub fn state(&self) -> Result<Array, JsValue> {
-        let n = self.inner.len();
-        let mut re = vec![0.0; n];
-        let mut im = vec![0.0; n];
+    /// 状态向量实部 → Float64Array(SoA 布局,长度 2^n)
+    pub fn state_reals(&self) -> Result<Vec<f64>, JsValue> {
+        let mut re = vec![0.0; self.inner.len()];
+        let mut im = vec![0.0; self.inner.len()];
         self.inner.copy_state_into(&mut re, &mut im).map_err(err_to_js)?;
-        Ok(Array::of2(&Float64Array::from(&re[..]), &Float64Array::from(&im[..])))
+        Ok(re)
+    }
+
+    /// 状态向量虚部 → Float64Array(SoA 布局,长度 2^n)
+    pub fn state_imags(&self) -> Result<Vec<f64>, JsValue> {
+        let mut re = vec![0.0; self.inner.len()];
+        let mut im = vec![0.0; self.inner.len()];
+        self.inner.copy_state_into(&mut re, &mut im).map_err(err_to_js)?;
+        Ok(im)
     }
 
     // --- 测量 ---
@@ -136,13 +144,14 @@ fn err_to_js(e: QscError) -> JsValue {
 
 **关键设计点**:
 - `QsimState.inner` 是私有字段,JS 侧只看到方法,不看到 `State` 内部布局
-- `probabilities()` 内部分配 `Vec<f64>`,调 `probabilities_into`,转 `Float64Array` 返回。不暴露 buffer-based API
-- `state()` 同理,内部分配两个 `Vec`,调 `copy_state_into`,转两个 `Float64Array`,包进 `Array` 返回
+- `probabilities()` / `state_reals()` / `state_imags()` 内部分配 `Vec<f64>`,调核心 `_into` 方法,返回 `Vec<f64>`。wasm-bindgen 自动转 `Float64Array` — **无需 `js_sys` 依赖**
+- `state()` 拆成 `state_reals()` + `state_imags()`:避免用 `js_sys::Array` 打包两个 typed array。JS 侧 `const re = s.state_reals(); const im = s.state_imags()` — 两次调用,零依赖。这是对 grill Q5 决策的修正:Q5 基于"`Float64Array` 在 prelude 里"的错误前提,实际不在
 - 所有 `apply_*` 是 `.map_err(err_to_js)` 一行,模式统一
 - `err_to_js` 提取为独立函数,避免每处写 `.map_err(|e| JsValue::from(e.to_string()))`
 - `#[wasm_bindgen(constructor)]` 让 JS 侧 `new QsimState(n)` 直接调 `QsimState::new`
+- `use crate::{State, CollapseResult, QscError}` — 走 lib.rs 的 `pub use` 重导出,不直接访问私有 `mod state` / `mod error`
 
-**注意**:`Float64Array` 和 `Array` 来自 `wasm_bindgen::prelude::*`(通过 `js_sys` re-export)。`wasm_bindgen` 依赖会带入 `js_sys` 作为传递依赖,但不需要在 Cargo.toml 显式声明 `js_sys`——`wasm_bindgen::prelude` 已 re-export 所需类型。
+**`js_sys` 依赖回避**:`wasm-bindgen` 官方文档确认 `Vec<f64>` / `Box<[f64]>` 返回值自动转 `Float64Array`(TypedArray)。`probabilities` / `state_reals` / `state_imags` 都返回 `Vec<f64>`,不需要 `js_sys::Float64Array`。`state()` 拆成两个方法避免 `js_sys::Array`。整个桥层只用 `wasm_bindgen` 一个依赖。
 
 ### Step 4: 构建与验证
 
@@ -162,18 +171,26 @@ import assert from 'assert';
 
 await init();  // 加载 wasm
 
-// SC2: 贝尔态概率
+// SC2: 浮点容差
 const s = new QsimState(2);
 s.apply_h(0);
 s.apply_cx(0, 1);
 const probs = s.probabilities();
-assert.deepEqual(Array.from(probs), [0.5, 0, 0, 0.5]);
+const expected = [0.5, 0, 0, 0.5];
+for (let i = 0; i < 4; i++) {
+    assert.ok(Math.abs(probs[i] - expected[i]) < 1e-12, `probs[${i}] = ${probs[i]}, expected ${expected[i]}`);
+}
 
-// SC3: 状态向量 SoA
-const [re, im] = s.state();
+// SC3: 浮点容差
+const re = s.state_reals();
+const im = s.state_imags();
 const sqrt2_inv = Math.SQRT1_2;
-assert.deepEqual(Array.from(re), [sqrt2_inv, 0, 0, sqrt2_inv]);
-assert.deepEqual(Array.from(im), [0, 0, 0, 0]);
+const expected_re = [sqrt2_inv, 0, 0, sqrt2_inv];
+const expected_im = [0, 0, 0, 0];
+for (let i = 0; i < 4; i++) {
+    assert.ok(Math.abs(re[i] - expected_re[i]) < 1e-12, `re[${i}] = ${re[i]}`);
+    assert.ok(Math.abs(im[i] - expected_im[i]) < 1e-12, `im[${i}] = ${im[i]}`);
+}
 
 // SC4: 测量塌缩
 const result = s.collapse_qubit(0, 0.3);  // u < 0.5 → outcome 0
@@ -204,7 +221,7 @@ console.log('All smoke tests passed.');
 
 ### Unit 3: src/wasm.rs 桥层实现
 - **File**: `src/wasm.rs`(新建)
-- **Change**: `QsimState` + `WasmCollapseResult` + 18 门导出 + probabilities + state + collapse_qubit
+- **Change**: `QsimState` + `WasmCollapseResult` + 18 门导出 + probabilities + state_reals + state_imags + collapse_qubit。只依赖 `wasm_bindgen`,不依赖 `js_sys`
 - **Risk**: 低 — 桥层纯包装,核心零改动;`wasm_bindgen` 类型映射是标准用法
 - **Dependencies**: Unit 2
 
@@ -231,7 +248,7 @@ console.log('All smoke tests passed.');
 ### Smoke — Node.js
 
 - **TS4**: 贝尔态概率 `[0.5, 0, 0, 0.5]`
-- **TS5**: 状态向量 `[1/√2, 0, 0, 1/√2]` + 零虚部
+- **TS5**: 状态向量 `[1/√2, 0, 0, 1/√2]` + 零虚部(浮点容差 1e-12)
 - **TS6**: `collapse_qubit` 返回 `{outcome, probability}`
 - **TS7**: `apply_h(10)` throws `Error("qubit index is out of range")`
 
@@ -239,7 +256,7 @@ console.log('All smoke tests passed.');
 
 1. **wasm-bindgen 而非裸 cdylib**: `State` 的 buffer-based API 在裸 cdylib 下要手动管理 wasm 内存,`wasm-bindgen` 自动处理 `Vec<f64>` → `Float64Array`
 2. **新建 wasm.rs**: 桥层独立,核心零改动,与 `ffi.rs` 对称
-3. **SoA 返回**: `state()` 返回 `[re, im]` 两个 `Float64Array`,保持 Rust 布局,零转换
+3. **SoA 返回 → 拆两方法**: 原计划 `state()` 返回 `[re, im]` 需 `js_sys::Array`。改为 `state_reals()` + `state_imags()` 各返回 `Vec<f64>`(wasm-bindgen 自动转 `Float64Array`)。免 `js_sys` 依赖。修正 grill Q5 — 其基于"`Float64Array` 在 prelude"的错误前提
 4. **Result<_, JsValue>**: 标准错误传递,回避 `panic=abort` 问题,无需 panic hook
 5. **桥层 WasmCollapseResult**: 核心类型不加 wasm_bindgen 属性
 6. **--target web**: 最通用 ES module 输出
@@ -250,16 +267,14 @@ console.log('All smoke tests passed.');
 | Risk | Likelihood | Mitigation |
 |:-----|:----------:|:----------|
 | `wasm-pack` 安装失败 | Low | `cargo install wasm-pack` 标准安装 |
-| `Float64Array` / `Array` 类型映射问题 | Low | `wasm_bindgen::prelude` re-export,标准用法 |
-| Node.js 无法加载 `--target web` 产出 | Low | Node 16+ 支持 ES module;若不行可切 `--target nodejs` |
-| `wasm-bindgen` 版本与 `wasm-pack` 不匹配 | Low | `wasm-pack` 内部管理 bindgen 版本 |
-| `state()` 返回 `Array` 的 JS 侧解构 | Low | `const [re, im] = s.state()` 标准 JS 解构 |
+| `Vec<f64>` 返回类型映射问题 | Low | wasm-bindgen 官方文档确认 `Vec<f64>` → `Float64Array`,标准用法 |
+| `state_reals`/`state_imags` 两次调用效率 | Low | 两次 `copy_state_into` memcpy,2^n f64;可接受。若需优化将来加 `state()` 返回 `js_sys::Array` |
 
 ## Success Criteria
 
 - [ ] SC1: `wasm-pack build --target web --release` 成功,产出 `pkg/`
-- [ ] SC2: 贝尔态概率 `[0.5, 0, 0, 0.5]`
-- [ ] SC3: 状态向量 `[1/√2, 0, 0, 1/√2]` + 零虚部
+- [ ] SC2: 贝尔态概率 `[0.5, 0, 0, 0.5]`(浮点容差 1e-12)
+- [ ] SC3: 状态向量 `[1/√2, 0, 0, 1/√2]` + 零虚部(浮点容差 1e-12)
 - [ ] SC4: `collapse_qubit` 返回 `{outcome, probability}`
 - [ ] SC5: `apply_h(10)` throws 正确错误消息
 - [ ] SC6: native `cargo test` 55/55 + `verify_gates` 60/60
