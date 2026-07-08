@@ -568,6 +568,93 @@ fn main() {
     }
 
     // ═══════════════════════════════════════
+    //  New gates: SX, SY, Identity, CH, CCZ
+    // ═══════════════════════════════════════
+
+    println!("── New gates: SX, SY, I, CH, CCZ ──");
+
+    // SX (√X) — matrix [[0.5+0.5i, 0.5-0.5i], [0.5-0.5i, 0.5+0.5i]]
+    {
+        let mat = build_1q_matrix(&mut |s, t| s.apply_sx(t).unwrap());
+        v.check("SX is unitary", is_unitary(&mat, 2));
+        let mut ok = true;
+        ok &= assert_close(mat[0].re, 0.5) && assert_close(mat[0].im, 0.5);
+        ok &= assert_close(mat[1].re, 0.5) && assert_close(mat[1].im, -0.5);
+        ok &= assert_close(mat[2].re, 0.5) && assert_close(mat[2].im, -0.5);
+        ok &= assert_close(mat[3].re, 0.5) && assert_close(mat[3].im, 0.5);
+        v.check("SX = 0.5*[[1+i,1-i],[1-i,1+i]]", ok);
+        // SX² = X
+        let sx2 = mat_mul(&mat, &mat, 2);
+        let x_mat = build_1q_matrix(&mut |s, t| s.apply_x(t).unwrap());
+        let mut ok2 = true;
+        for i in 0..4 {
+            ok2 &= assert_close(sx2[i].re, x_mat[i].re) && assert_close(sx2[i].im, x_mat[i].im);
+        }
+        v.check("SX² = X", ok2);
+        // SX⁴ = I
+        let sx4 = mat_mul(&sx2, &sx2, 2);
+        v.check("SX⁴ = I", mat_is_identity(&sx4, 2));
+    }
+
+    // SY (√Y = Ry(π/2)) — matrix [[1/√2, -1/√2], [1/√2, 1/√2]] (all real)
+    {
+        let mat = build_1q_matrix(&mut |s, t| s.apply_sy(t).unwrap());
+        v.check("SY is unitary", is_unitary(&mat, 2));
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let mut ok = true;
+        ok &= assert_close(mat[0].re, s) && assert_close(mat[0].im, 0.0);
+        ok &= assert_close(mat[1].re, -s) && assert_close(mat[1].im, 0.0);
+        ok &= assert_close(mat[2].re, s) && assert_close(mat[2].im, 0.0);
+        ok &= assert_close(mat[3].re, s) && assert_close(mat[3].im, 0.0);
+        v.check("SY = [[s,-s],[s,s]]", ok);
+    }
+
+    // I (Identity) — matrix [[1,0],[0,1]]
+    {
+        let mat = build_1q_matrix(&mut |s, t| s.apply_i(t).unwrap());
+        v.check("I is unitary", is_unitary(&mat, 2));
+        v.check("I = [[1,0],[0,1]]", mat_is_identity(&mat, 2));
+    }
+
+    // CH (Controlled-H) — 2-qubit, control=0(LSB), target=1
+    {
+        let mat = build_2q_matrix(&mut |s, c, t| s.apply_ch(c, t).unwrap());
+        v.check("CH is unitary", is_unitary(&mat, 4));
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let mut ok = true;
+        // |00⟩ (ctrl=0) → |00⟩
+        ok &= assert_close(mat[0].re, 1.0) && assert_close(mat[0].im, 0.0);
+        // |01⟩ (ctrl=1) → H|0⟩ on q1 = (|01⟩+|11⟩)/√2
+        ok &= assert_close(mat[5].re, s) && assert_close(mat[5].im, 0.0);   // row1,col1
+        ok &= assert_close(mat[13].re, s) && assert_close(mat[13].im, 0.0); // row3,col1
+        // |10⟩ (ctrl=0) → |10⟩
+        ok &= assert_close(mat[10].re, 1.0) && assert_close(mat[10].im, 0.0);
+        // |11⟩ (ctrl=1) → H|1⟩ on q1 = (|01⟩-|11⟩)/√2
+        ok &= assert_close(mat[7].re, s) && assert_close(mat[7].im, 0.0);   // row1,col3
+        ok &= assert_close(mat[15].re, -s) && assert_close(mat[15].im, 0.0);// row3,col3
+        v.check("CH(0,1) matrix verified", ok);
+        // CH² = I (since H² = I)
+        let ch2 = mat_mul(&mat, &mat, 4);
+        v.check("CH² = I", mat_is_identity(&ch2, 4));
+    }
+
+    // CCZ (Controlled-Controlled-Z) — 3-qubit, controls=0,1 target=2
+    {
+        let mat = build_3q_matrix(&mut |s, a, b, t| s.apply_ccz(a, b, t).unwrap());
+        v.check("CCZ is unitary", is_unitary(&mat, 8));
+        // Diagonal: +1 everywhere except |111⟩ (index 7) → -1
+        let mut ok = true;
+        for i in 0..8 {
+            let expected = if i == 7 { -1.0 } else { 1.0 };
+            ok &= assert_close(mat[i * 8 + i].re, expected) && assert_close(mat[i * 8 + i].im, 0.0);
+        }
+        v.check("CCZ = diag(1,1,1,1,1,1,1,-1)", ok);
+        // CCZ² = I (since Z² = I)
+        let ccz2 = mat_mul(&mat, &mat, 8);
+        v.check("CCZ² = I", mat_is_identity(&ccz2, 8));
+    }
+
+    // ═══════════════════════════════════════
     //  Matrix1 / Matrix2 verification
     // ═══════════════════════════════════════
 
