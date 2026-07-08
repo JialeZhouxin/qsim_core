@@ -525,6 +525,7 @@ impl State {
     }
 
     pub fn apply_ccz(&mut self, control_a: usize, control_b: usize, target: usize) -> QscResult<()> {
+        self.validate_distinct_three_qubits(control_a, control_b, target)?;
         self.apply_h(target)?;
         self.apply_ccx(control_a, control_b, target)?;
         self.apply_h(target)?;
