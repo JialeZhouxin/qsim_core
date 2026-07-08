@@ -50,6 +50,24 @@ pub enum Gate {
     Td {
         target: usize,
     },
+    Sx {
+        target: usize,
+    },
+    Sy {
+        target: usize,
+    },
+    I {
+        target: usize,
+    },
+    CH {
+        control: usize,
+        target: usize,
+    },
+    CCZ {
+        control_a: usize,
+        control_b: usize,
+        target: usize,
+    },
     Rx {
         target: usize,
         theta: f64,
