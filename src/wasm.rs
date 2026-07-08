@@ -65,6 +65,15 @@ impl QsimState {
     pub fn apply_td(&mut self, target: usize) -> Result<(), JsValue> {
         self.inner.apply_td(target).map_err(err_to_js)
     }
+    pub fn apply_sx(&mut self, target: usize) -> Result<(), JsValue> {
+        self.inner.apply_sx(target).map_err(err_to_js)
+    }
+    pub fn apply_sy(&mut self, target: usize) -> Result<(), JsValue> {
+        self.inner.apply_sy(target).map_err(err_to_js)
+    }
+    pub fn apply_i(&mut self, target: usize) -> Result<(), JsValue> {
+        self.inner.apply_i(target).map_err(err_to_js)
+    }
 
     // --- rotation gates ---
     pub fn apply_rx(&mut self, target: usize, theta: f64) -> Result<(), JsValue> {
@@ -90,6 +99,9 @@ impl QsimState {
     pub fn apply_swap(&mut self, a: usize, b: usize) -> Result<(), JsValue> {
         self.inner.apply_swap(a, b).map_err(err_to_js)
     }
+    pub fn apply_ch(&mut self, control: usize, target: usize) -> Result<(), JsValue> {
+        self.inner.apply_ch(control, target).map_err(err_to_js)
+    }
 
     // --- three-qubit gates ---
     pub fn apply_ccx(&mut self, ca: usize, cb: usize, target: usize) -> Result<(), JsValue> {
@@ -97,6 +109,9 @@ impl QsimState {
     }
     pub fn apply_cswap(&mut self, control: usize, a: usize, b: usize) -> Result<(), JsValue> {
         self.inner.apply_cswap(control, a, b).map_err(err_to_js)
+    }
+    pub fn apply_ccz(&mut self, ca: usize, cb: usize, target: usize) -> Result<(), JsValue> {
+        self.inner.apply_ccz(ca, cb, target).map_err(err_to_js)
     }
 
     // --- exports ---
