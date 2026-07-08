@@ -47,15 +47,20 @@ QSIM_API int qsc_apply_s(QscState *state, size_t target);
 QSIM_API int qsc_apply_sd(QscState *state, size_t target);
 QSIM_API int qsc_apply_t(QscState *state, size_t target);
 QSIM_API int qsc_apply_td(QscState *state, size_t target);
+QSIM_API int qsc_apply_sx(QscState *state, size_t target);
+QSIM_API int qsc_apply_sy(QscState *state, size_t target);
+QSIM_API int qsc_apply_i(QscState *state, size_t target);
 QSIM_API int qsc_apply_rx(QscState *state, size_t target, double theta);
 QSIM_API int qsc_apply_ry(QscState *state, size_t target, double theta);
 QSIM_API int qsc_apply_rz(QscState *state, size_t target, double theta);
 QSIM_API int qsc_apply_cx(QscState *state, size_t control, size_t target);
 QSIM_API int qsc_apply_cz(QscState *state, size_t control, size_t target);
 QSIM_API int qsc_apply_cy(QscState *state, size_t control, size_t target);
+QSIM_API int qsc_apply_ch(QscState *state, size_t control, size_t target);
 QSIM_API int qsc_apply_swap(QscState *state, size_t a, size_t b);
 QSIM_API int qsc_apply_ccx(QscState *state, size_t control_a, size_t control_b, size_t target);
 QSIM_API int qsc_apply_cswap(QscState *state, size_t control, size_t a, size_t b);
+QSIM_API int qsc_apply_ccz(QscState *state, size_t control_a, size_t control_b, size_t target);
 QSIM_API int qsc_apply_matrix1(
     QscState *state,
     size_t target,
