@@ -98,6 +98,11 @@ impl State {
             Gate::T { target } => self.apply_t(*target),
             Gate::Sd { target } => self.apply_sd(*target),
             Gate::Td { target } => self.apply_td(*target),
+            Gate::Sx { target } => self.apply_sx(*target),
+            Gate::Sy { target } => self.apply_sy(*target),
+            Gate::I { target } => self.apply_i(*target),
+            Gate::CH { control, target } => self.apply_ch(*control, *target),
+            Gate::CCZ { control_a, control_b, target } => self.apply_ccz(*control_a, *control_b, *target),
             Gate::Rx { target, theta } => self.apply_rx(*target, *theta),
             Gate::Ry { target, theta } => self.apply_ry(*target, *theta),
             Gate::Rz { target, theta } => self.apply_rz(*target, *theta),
@@ -259,6 +264,28 @@ impl State {
         Ok(())
     }
 
+    pub fn apply_i(&mut self, target: usize) -> QscResult<()> {
+        self.validate_qubit(target)?;
+        Ok(())
+    }
+
+    pub fn apply_sx(&mut self, target: usize) -> QscResult<()> {
+        const HALF: f64 = 0.5;
+        self.apply_matrix1(
+            target,
+            &[
+                Complex::new(HALF, HALF),
+                Complex::new(HALF, -HALF),
+                Complex::new(HALF, -HALF),
+                Complex::new(HALF, HALF),
+            ],
+        )
+    }
+
+    pub fn apply_sy(&mut self, target: usize) -> QscResult<()> {
+        self.apply_ry(target, std::f64::consts::FRAC_PI_2)
+    }
+
     pub fn apply_rx(&mut self, target: usize, theta: f64) -> QscResult<()> {
         let half = theta * 0.5;
         let c = half.cos();
@@ -386,6 +413,38 @@ impl State {
         Ok(())
     }
 
+    pub fn apply_ch(&mut self, control: usize, target: usize) -> QscResult<()> {
+        self.validate_distinct_qubits(control, target)?;
+        const INV_SQRT_2: f64 = std::f64::consts::FRAC_1_SQRT_2;
+        let control_mask = bit_mask(control);
+        if self.should_parallelize(target) {
+            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
+                if i & control_mask != 0 {
+                    let re0 = re[i]; let im0 = im[i];
+                    let re1 = re[j]; let im1 = im[j];
+                    re[i] = (re0 + re1) * INV_SQRT_2;
+                    im[i] = (im0 + im1) * INV_SQRT_2;
+                    re[j] = (re0 - re1) * INV_SQRT_2;
+                    im[j] = (im0 - im1) * INV_SQRT_2;
+                }
+            });
+        } else {
+            self.for_each_zero_target_pair_block(target, |state, i, j| {
+                if i & control_mask != 0 {
+                    let re0 = state.reals[i];
+                    let im0 = state.imags[i];
+                    let re1 = state.reals[j];
+                    let im1 = state.imags[j];
+                    state.reals[i] = (re0 + re1) * INV_SQRT_2;
+                    state.imags[i] = (im0 + im1) * INV_SQRT_2;
+                    state.reals[j] = (re0 - re1) * INV_SQRT_2;
+                    state.imags[j] = (im0 - im1) * INV_SQRT_2;
+                }
+            });
+        }
+        Ok(())
+    }
+
     pub fn apply_swap(&mut self, a: usize, b: usize) -> QscResult<()> {
         self.validate_distinct_qubits(a, b)?;
         let a_mask = bit_mask(a);
@@ -462,6 +521,13 @@ impl State {
                 }
             });
         }
+        Ok(())
+    }
+
+    pub fn apply_ccz(&mut self, control_a: usize, control_b: usize, target: usize) -> QscResult<()> {
+        self.apply_h(target)?;
+        self.apply_ccx(control_a, control_b, target)?;
+        self.apply_h(target)?;
         Ok(())
     }
 
