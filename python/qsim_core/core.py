@@ -70,10 +70,19 @@ for _name in ("x", "y", "z", "h", "s", "t"):
     fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
     fn.restype = ctypes.c_int
 
+for _name in ("sx", "sy", "i"):
+    fn = getattr(_lib, f"qsc_apply_{_name}")
+    fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    fn.restype = ctypes.c_int
+
 for _name in ("rx", "ry", "rz"):
     fn = getattr(_lib, f"qsc_apply_{_name}")
     fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_double]
     fn.restype = ctypes.c_int
+
+fn = getattr(_lib, "qsc_apply_ch")
+fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+fn.restype = ctypes.c_int
 
 for _name in ("ccx", "cswap"):
     fn = getattr(_lib, f"qsc_apply_{_name}")
@@ -84,6 +93,10 @@ for _name in ("cx", "cz", "swap"):
     fn = getattr(_lib, f"qsc_apply_{_name}")
     fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
     fn.restype = ctypes.c_int
+
+fn = getattr(_lib, "qsc_apply_ccz")
+fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t]
+fn.restype = ctypes.c_int
 
 _lib.qsc_apply_matrix1.argtypes = [
     ctypes.c_void_p,
@@ -184,6 +197,26 @@ class Gate:
     @staticmethod
     def td(target: int) -> "Gate":
         return Gate("td", (target,))
+
+    @staticmethod
+    def sx(target: int) -> "Gate":
+        return Gate("sx", (target,))
+
+    @staticmethod
+    def sy(target: int) -> "Gate":
+        return Gate("sy", (target,))
+
+    @staticmethod
+    def i(target: int) -> "Gate":
+        return Gate("i", (target,))
+
+    @staticmethod
+    def ch(control: int, target: int) -> "Gate":
+        return Gate("ch", (control, target))
+
+    @staticmethod
+    def ccz(control_a: int, control_b: int, target: int) -> "Gate":
+        return Gate("ccz", (control_a, control_b, target))
 
     @staticmethod
     def rx(target: int, theta: float) -> "Gate":
@@ -302,7 +335,7 @@ class State:
     def apply_gate(self, gate: Gate) -> None:
         name = gate.name
         targets = gate.targets
-        if name in {"x", "y", "z", "h", "s", "t", "sd", "td"}:
+        if name in {"x", "y", "z", "h", "s", "t", "sd", "td", "sx", "sy", "i"}:
             _check(getattr(_lib, f"qsc_apply_{name}")(self._require_handle(), targets[0]))
             return
         if name in {"rx", "ry", "rz"}:
@@ -312,14 +345,14 @@ class State:
                 )
             )
             return
-        if name in {"cx", "cz", "cy", "swap"}:
+        if name in {"cx", "cz", "cy", "swap", "ch"}:
             _check(
                 getattr(_lib, f"qsc_apply_{name}")(
                     self._require_handle(), targets[0], targets[1]
                 )
             )
             return
-        if name in {"ccx", "cswap"}:
+        if name in {"ccx", "cswap", "ccz"}:
             _check(
                 getattr(_lib, f"qsc_apply_{name}")(
                     self._require_handle(), targets[0], targets[1], targets[2]
