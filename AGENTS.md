@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-`qsim_core` is a lightweight statevector simulator. The Rust core lives in `src/`: `state.rs` owns simulator state and gate application, `ffi.rs` exposes the C ABI, `gate.rs` and `error.rs` hold shared types, and `lib.rs` wires the crate. Public C declarations are in `include/qsim_core.h`. Python bindings are a thin `ctypes` wrapper under `python/qsim_core/`. Rust examples live in `examples/`, benchmark tooling in `benchmarks/` and `scripts/`, and notes or plans in `docs/`.
+`qsim_core` is a lightweight statevector simulator. The Rust core lives in `src/`: `state.rs` owns simulator state and gate application, `compiler.rs` holds the gate-fusion compiler (`Circuit::compile`), `ffi.rs` exposes the C ABI, `gate.rs` and `error.rs` hold shared types, and `lib.rs` wires the crate. Public C declarations are in `include/qsim_core.h`. Python bindings are a thin `ctypes` wrapper under `python/qsim_core/`. Rust examples live in `examples/`, benchmark tooling in `benchmarks/` and `scripts/`, and notes or plans in `docs/`.
 
 ## Build, Test, and Development Commands
 

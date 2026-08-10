@@ -1,0 +1,601 @@
+use super::*;
+use crate::{Complex, State};
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn apply(circuit: &Circuit) -> (Vec<f64>, Vec<f64>) {
+    let mut s = State::new_zero(circuit.num_qubits()).expect("state");
+    for gate in circuit.gates() {
+        s.apply_gate(gate).expect("apply gate");
+    }
+    (s.reals().to_vec(), s.imags().to_vec())
+}
+
+fn assert_same_state(a: &Circuit, b: &Circuit) {
+    let (ra, ia) = apply(a);
+    let (rb, ib) = apply(b);
+    assert_eq!(ra.len(), rb.len());
+    for i in 0..ra.len() {
+        assert!(
+            (ra[i] - rb[i]).abs() < 1e-9 && (ia[i] - ib[i]).abs() < 1e-9,
+            "amplitude {i}: orig ({}, {}), compiled ({}, {})",
+            ra[i],
+            ia[i],
+            rb[i],
+            ib[i]
+        );
+    }
+}
+
+fn gates_of(circuit: &Circuit) -> Vec<Gate> {
+    circuit.gates().to_vec()
+}
+
+fn compile_ok(gates: Vec<Gate>, n: usize) -> Circuit {
+    Circuit::from_gates(n, gates)
+        .expect("valid circuit")
+        .compile()
+        .circuit
+}
+
+// ---------------------------------------------------------------------------
+// Rule unit tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn h_h_cancels() {
+    let c = compile_ok(vec![Gate::H { target: 0 }, Gate::H { target: 0 }], 1);
+    assert_eq!(c.num_gates(), 0);
+}
+
+#[test]
+fn x_x_x_is_x() {
+    let c = compile_ok(vec![Gate::X { target: 0 }; 3], 1);
+    assert_eq!(gates_of(&c), vec![Gate::X { target: 0 }]);
+}
+
+#[test]
+fn s_s_is_z() {
+    let c = compile_ok(vec![Gate::S { target: 0 }, Gate::S { target: 0 }], 1);
+    assert_eq!(gates_of(&c), vec![Gate::Z { target: 0 }]);
+}
+
+#[test]
+fn t_t_is_s() {
+    let c = compile_ok(vec![Gate::T { target: 0 }, Gate::T { target: 0 }], 1);
+    assert_eq!(gates_of(&c), vec![Gate::S { target: 0 }]);
+}
+
+#[test]
+fn rz_chain_merges_to_single_gate() {
+    let fused = compile_ok(
+        vec![
+            Gate::Rz {
+                target: 0,
+                theta: 0.3,
+            },
+            Gate::Rz {
+                target: 0,
+                theta: 0.5,
+            },
+        ],
+        1,
+    );
+    assert_eq!(fused.num_gates(), 1);
+    // Phase-exact: same state as a single Rz(0.8).
+    assert_same_state(
+        &fused,
+        &Circuit::from_gates(
+            1,
+            vec![Gate::Rz {
+                target: 0,
+                theta: 0.8,
+            }],
+        )
+        .unwrap(),
+    );
+}
+
+#[test]
+fn zst_chain_collapses() {
+    let c = compile_ok(
+        vec![
+            Gate::Z { target: 0 },
+            Gate::S { target: 0 },
+            Gate::T { target: 0 },
+        ],
+        1,
+    );
+    assert_eq!(c.num_gates(), 1);
+}
+
+#[test]
+fn cx_cx_cancel() {
+    let c = compile_ok(
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1
+            };
+            2
+        ],
+        2,
+    );
+    assert_eq!(c.num_gates(), 0);
+}
+
+#[test]
+fn cz_cz_cancel() {
+    let c = compile_ok(
+        vec![
+            Gate::CZ {
+                control: 0,
+                target: 1
+            };
+            2
+        ],
+        2,
+    );
+    assert_eq!(c.num_gates(), 0);
+}
+
+#[test]
+fn swap_swap_cancel() {
+    let c = compile_ok(vec![Gate::Swap { a: 0, b: 1 }; 2], 2);
+    assert_eq!(c.num_gates(), 0);
+}
+
+#[test]
+fn cy_cy_cancel() {
+    let c = compile_ok(
+        vec![
+            Gate::CY {
+                control: 0,
+                target: 1
+            };
+            2
+        ],
+        2,
+    );
+    assert_eq!(c.num_gates(), 0);
+}
+
+#[test]
+fn two_q_gate_is_barrier_for_its_qubits() {
+    let c = compile_ok(
+        vec![
+            Gate::X { target: 0 },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::X { target: 0 },
+        ],
+        2,
+    );
+    assert_eq!(
+        gates_of(&c),
+        vec![
+            Gate::X { target: 0 },
+            Gate::CX {
+                control: 0,
+                target: 1
+            },
+            Gate::X { target: 0 },
+        ]
+    );
+}
+
+#[test]
+fn three_q_gate_is_barrier() {
+    let c = compile_ok(
+        vec![
+            Gate::X { target: 0 },
+            Gate::CCX {
+                control_a: 0,
+                control_b: 1,
+                target: 2,
+            },
+            Gate::X { target: 0 },
+        ],
+        3,
+    );
+    assert_eq!(c.num_gates(), 3);
+}
+
+#[test]
+fn disjoint_one_q_gates_fuse() {
+    let c = compile_ok(
+        vec![
+            Gate::X { target: 0 },
+            Gate::H { target: 1 },
+            Gate::X { target: 0 },
+        ],
+        2,
+    );
+    assert_eq!(gates_of(&c), vec![Gate::H { target: 1 }]);
+}
+
+#[test]
+fn disjoint_gates_do_not_block_r3() {
+    let c = compile_ok(
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::H { target: 2 },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+        ],
+        3,
+    );
+    assert_eq!(gates_of(&c), vec![Gate::H { target: 2 }]);
+}
+
+#[test]
+fn one_q_gate_blocks_r3() {
+    let c = compile_ok(
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::H { target: 0 },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+        ],
+        2,
+    );
+    assert_eq!(c.num_gates(), 3);
+}
+
+#[test]
+fn matrix1_participates_in_fusion() {
+    let h = Gate::Matrix1 {
+        target: 0,
+        matrix: [
+            Complex::new(std::f64::consts::FRAC_1_SQRT_2, 0.0),
+            Complex::new(std::f64::consts::FRAC_1_SQRT_2, 0.0),
+            Complex::new(std::f64::consts::FRAC_1_SQRT_2, 0.0),
+            Complex::new(-std::f64::consts::FRAC_1_SQRT_2, 0.0),
+        ],
+    };
+    let c = compile_ok(vec![h.clone(), h], 1);
+    assert_eq!(c.num_gates(), 0);
+}
+
+#[test]
+fn matrix2_passes_through_in_order() {
+    let m2 = Gate::Matrix2 {
+        q0: 0,
+        q1: 1,
+        matrix: [
+            Complex::new(1.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(1.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(1.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(1.0, 0.0),
+        ],
+    };
+    let c = compile_ok(
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            m2.clone(),
+        ],
+        2,
+    );
+    assert_eq!(
+        gates_of(&c),
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1
+            },
+            m2
+        ]
+    );
+}
+
+#[test]
+fn single_gates_emitted_verbatim() {
+    let c = compile_ok(
+        vec![Gate::Rz {
+            target: 0,
+            theta: 0.7,
+        }],
+        1,
+    );
+    assert_eq!(
+        gates_of(&c),
+        vec![Gate::Rz {
+            target: 0,
+            theta: 0.7
+        }]
+    );
+    let c2 = compile_ok(
+        vec![
+            Gate::X { target: 0 },
+            Gate::CX {
+                control: 1,
+                target: 2,
+            },
+            Gate::Rz {
+                target: 1,
+                theta: -0.3,
+            },
+        ],
+        3,
+    );
+    assert_eq!(c2.num_gates(), 3);
+}
+
+#[test]
+fn no_fusion_opportunity_compiles_identical() {
+    let orig = vec![
+        Gate::CX {
+            control: 0,
+            target: 1,
+        },
+        Gate::CZ {
+            control: 1,
+            target: 2,
+        },
+        Gate::Swap { a: 0, b: 2 },
+        Gate::CCX {
+            control_a: 0,
+            control_b: 1,
+            target: 2,
+        },
+    ];
+    let c = compile_ok(orig.clone(), 3);
+    assert_eq!(gates_of(&c), orig);
+}
+
+#[test]
+fn validation_rejects_out_of_range() {
+    assert!(Circuit::from_gates(2, vec![Gate::X { target: 5 }]).is_err());
+    assert!(
+        Circuit::from_gates(
+            2,
+            vec![Gate::CX {
+                control: 2,
+                target: 1
+            }]
+        )
+        .is_err()
+    );
+    assert!(
+        Circuit::from_gates(
+            2,
+            vec![Gate::CCX {
+                control_a: 0,
+                control_b: 1,
+                target: 2
+            }]
+        )
+        .is_err()
+    );
+    assert!(
+        Circuit::from_gates(
+            2,
+            vec![Gate::Matrix2 {
+                q0: 0,
+                q1: 9,
+                matrix: [Complex::new(0.0, 0.0); 16]
+            }]
+        )
+        .is_err()
+    );
+    assert!(Circuit::from_gates(2, vec![Gate::X { target: 0 }]).is_ok());
+}
+
+#[test]
+fn compile_result_counts() {
+    let circuit = Circuit::from_gates(
+        2,
+        vec![
+            Gate::H { target: 0 },
+            Gate::H { target: 0 },
+            Gate::X { target: 1 },
+        ],
+    )
+    .unwrap();
+    let result = circuit.compile();
+    assert_eq!(result.original_gates, 3);
+    assert_eq!(result.optimized_gates, 1);
+    assert_eq!(result.circuit.num_gates(), 1);
+}
+
+#[test]
+fn fused_circuit_equivalent_to_original() {
+    let orig = Circuit::from_gates(
+        3,
+        vec![
+            Gate::H { target: 0 },
+            Gate::Rz {
+                target: 0,
+                theta: 0.7,
+            },
+            Gate::H { target: 0 },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::S { target: 1 },
+            Gate::S { target: 1 },
+            Gate::CX {
+                control: 1,
+                target: 2,
+            },
+            Gate::T { target: 2 },
+            Gate::Td { target: 2 },
+        ],
+    )
+    .unwrap();
+    let compiled = orig.compile().circuit;
+    assert!(compiled.num_gates() <= orig.num_gates());
+    assert_same_state(&orig, &compiled);
+}
+
+// ---------------------------------------------------------------------------
+// Property test: seeded random circuits
+// ---------------------------------------------------------------------------
+
+/// Deterministic LCG (no external dependencies).
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> usize {
+        (self.next() % n) as usize
+    }
+}
+
+fn random_matrix1(rng: &mut Lcg) -> [Complex; 4] {
+    // Rotations around two axes compose to a general U(2); pick from a
+    // small set of phase-free unitaries plus a phased one (tests Matrix1
+    // recognition fallback and phase-exactness).
+    let theta = match rng.below(4) {
+        0 => 0.7,
+        1 => -1.3,
+        2 => std::f64::consts::PI,
+        _ => 0.11,
+    };
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    match rng.below(3) {
+        0 => [
+            Complex::new(h, 0.0),
+            Complex::new(h, 0.0),
+            Complex::new(h, 0.0),
+            Complex::new(-h, 0.0),
+        ],
+        1 => {
+            let (s, c) = (theta * 0.5).sin_cos();
+            [
+                Complex::new(c, 0.0),
+                Complex::new(0.0, -s),
+                Complex::new(0.0, -s),
+                Complex::new(c, 0.0),
+            ]
+        }
+        _ => {
+            // Phased unitary: diag(1, e^{iφ}) — must survive as Matrix1, phase-exact.
+            let (s, c) = theta.sin_cos();
+            [
+                Complex::new(1.0, 0.0),
+                Complex::new(0.0, 0.0),
+                Complex::new(0.0, 0.0),
+                Complex::new(c, s),
+            ]
+        }
+    }
+}
+
+#[test]
+fn property_random_circuits_equivalent() {
+    const ITERATIONS: usize = 500;
+    let mut rng = Lcg(0x9E37_79B9_7F4A_7C15);
+    for _ in 0..ITERATIONS {
+        let n = 1 + rng.below(8);
+        let len = 5 + rng.below(56);
+        let mut gates = Vec::with_capacity(len);
+        for _ in 0..len {
+            fn distinct(rng: &mut Lcg, n: usize, k: usize) -> Vec<usize> {
+                let mut qs = vec![rng.below(n as u64)];
+                while qs.len() < k {
+                    let q = rng.below(n as u64);
+                    if !qs.contains(&q) {
+                        qs.push(q);
+                    }
+                }
+                qs
+            }
+            let kind = rng.below(9);
+            let q = rng.below(n as u64);
+            gates.push(match kind {
+                0 => Gate::X { target: q },
+                1 => Gate::H { target: q },
+                2 => Gate::S { target: q },
+                3 => Gate::T { target: q },
+                4 => Gate::Rz {
+                    target: q,
+                    theta: (rng.below(2000) as f64 - 1000.0) / 100.0,
+                },
+                5 if n >= 2 => {
+                    let qs = distinct(&mut rng, n, 2);
+                    match rng.below(3) {
+                        0 => Gate::CX {
+                            control: qs[0],
+                            target: qs[1],
+                        },
+                        1 => Gate::CZ {
+                            control: qs[0],
+                            target: qs[1],
+                        },
+                        _ => Gate::Swap { a: qs[0], b: qs[1] },
+                    }
+                }
+                6 if n >= 3 => {
+                    let qs = distinct(&mut rng, n, 3);
+                    match rng.below(2) {
+                        0 => Gate::CCX {
+                            control_a: qs[0],
+                            control_b: qs[1],
+                            target: qs[2],
+                        },
+                        _ => Gate::CSWAP {
+                            control: qs[0],
+                            a: qs[1],
+                            b: qs[2],
+                        },
+                    }
+                }
+                7 => Gate::Matrix1 {
+                    target: q,
+                    matrix: random_matrix1(&mut rng),
+                },
+                _ => Gate::Ry {
+                    target: q,
+                    theta: (rng.below(2000) as f64 - 1000.0) / 100.0,
+                },
+            });
+        }
+        let circuit = Circuit::from_gates(n, gates).expect("valid random circuit");
+        let result = circuit.compile();
+        assert!(
+            result.optimized_gates <= result.original_gates,
+            "compile must never add gates ({} → {})",
+            result.original_gates,
+            result.optimized_gates
+        );
+        assert_same_state(&circuit, &result.circuit);
+    }
+}
