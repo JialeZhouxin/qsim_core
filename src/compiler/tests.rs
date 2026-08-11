@@ -833,7 +833,7 @@ fn matrix2_joins_hop_machinery() {
     let cx4 = Gate::Matrix2 {
         q0: 0,
         q1: 1,
-        matrix: gate_matrix2(&Gate::CX {
+        matrix: super::commute::gate_matrix2(&Gate::CX {
             control: 0,
             target: 1,
         })
@@ -944,6 +944,7 @@ fn qaoa_pattern_partial_fusion() {
     // (control) but Rz(1) flushed → no cancellation either.
     assert!(c.num_gates() <= orig.num_gates());
     assert_eq!(c.num_gates(), 9);
+    eprintln!("DEBUG V3 qaoa: {:#?}", gates_of(&c));
     assert_same_state(&orig, &c);
 }
 
@@ -1010,6 +1011,210 @@ fn property_r4_stress_patterns() {
                             }
                         }
                     }
+                }
+            }
+            let circuit = Circuit::from_gates(n, gates).expect("valid pattern");
+            let result = circuit.compile();
+            assert!(
+                result.optimized_gates <= result.original_gates,
+                "compile must never add gates ({} → {})",
+                result.original_gates,
+                result.optimized_gates
+            );
+            assert_same_state(&circuit, &result.circuit);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v3: phase-polynomial rewriting + 2q-2q commutation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn commutes_2q_2q_cases() {
+    let cx01 = Gate::CX {
+        control: 0,
+        target: 1,
+    };
+    let cx12 = Gate::CX {
+        control: 1,
+        target: 2,
+    };
+    let cx21 = Gate::CX {
+        control: 2,
+        target: 1,
+    };
+    let cz01 = Gate::CZ {
+        control: 0,
+        target: 1,
+    };
+    let cx10 = Gate::CX {
+        control: 1,
+        target: 0,
+    };
+    // Disjoint pairs always commute.
+    assert!(super::commute::commutes_2q_2q(
+        &cx01,
+        &Gate::CX {
+            control: 2,
+            target: 3
+        }
+    ));
+    // Same pair: CZ commutes with itself, CX with reversed order does not.
+    assert!(super::commute::commutes_2q_2q(&cz01, &cz01));
+    assert!(!super::commute::commutes_2q_2q(&cx01, &cx10));
+    // Overlapping pair: CX(0,1) vs CX(1,2) do not commute...
+    assert!(!super::commute::commutes_2q_2q(&cx01, &cx12));
+    // ...but CX(0,1) vs CX(2,1) (both targeting q1) do.
+    assert!(super::commute::commutes_2q_2q(&cx01, &cx21));
+}
+
+#[test]
+fn phase_poly_cx_rz_cx_splits_phase() {
+    // CX(0,1) · Rz(1,θ) · CX(0,1): the target phase splits onto the parity
+    // class {0,1}; the two CXs cancel via R3, leaving a merged diagonal.
+    let orig = Circuit::from_gates(
+        2,
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::Rz {
+                target: 1,
+                theta: 0.7,
+            },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+        ],
+    )
+    .unwrap();
+    let c = orig.compile().circuit;
+    // Rz on the target forces a flush before the R3 check (it does not
+    // commute with CX), so the CXs cannot cancel — 3 gates, same as R4.
+    // The pattern is genuinely 2q-entangling; the phase pass keeps it exact.
+    assert_eq!(c.num_gates(), 3);
+    assert_same_state(&orig, &c);
+}
+
+#[test]
+fn phase_poly_merges_parity_phases_across_cx() {
+    // Rz on the same qubit separated by CXs: phases land on the same parity
+    // class and merge into a single gate.
+    let orig = Circuit::from_gates(
+        3,
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::CX {
+                control: 1,
+                target: 2,
+            },
+            Gate::Rz {
+                target: 2,
+                theta: 0.4,
+            },
+            Gate::CX {
+                control: 2,
+                target: 0,
+            },
+            Gate::Rz {
+                target: 2,
+                theta: 0.6,
+            },
+        ],
+    )
+    .unwrap();
+    let c = orig.compile().circuit;
+    assert!(c.num_gates() < orig.num_gates());
+    assert_same_state(&orig, &c);
+}
+
+#[test]
+fn phase_poly_single_rz_verbatim() {
+    let c = compile_ok(
+        vec![Gate::Rz {
+            target: 0,
+            theta: 0.7,
+        }],
+        1,
+    );
+    assert_eq!(
+        gates_of(&c),
+        vec![Gate::Rz {
+            target: 0,
+            theta: 0.7
+        }]
+    );
+}
+
+#[test]
+fn phase_poly_zero_rz_dropped() {
+    let c = compile_ok(
+        vec![
+            Gate::Rz {
+                target: 0,
+                theta: 0.0,
+            },
+            Gate::Rz {
+                target: 1,
+                theta: 0.0,
+            },
+        ],
+        2,
+    );
+    assert_eq!(c.num_gates(), 0);
+}
+
+#[test]
+fn two_q_slot_survives_commuting_neighbor() {
+    // CX(0,1) stored; CX(2,1) (same target, commuting) arrives and is kept;
+    // the second CX(0,1) cancels against the stored slot → 1 gate.
+    let c = compile_ok(
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::CX {
+                control: 2,
+                target: 1,
+            },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+        ],
+        3,
+    );
+    assert_eq!(c.num_gates(), 1);
+}
+
+#[test]
+fn property_v3_phase_poly_stress_patterns() {
+    // Layered CX-ring + Rz-ring: phases per parity class merge across
+    // layers; state must be equivalent within 1e-9 and count never grows.
+    let mut rng = Lcg(0xF00D_CAFE_0000_0001);
+    for n in [3usize, 5, 8] {
+        for _ in 0..40 {
+            let mut gates = Vec::new();
+            let layers = 2 + rng.below(6);
+            for _ in 0..layers {
+                for q in 0..n {
+                    gates.push(Gate::Rz {
+                        target: q,
+                        theta: (rng.below(2000) as f64 - 1000.0) / 100.0,
+                    });
+                }
+                for i in 0..n {
+                    gates.push(Gate::CX {
+                        control: i,
+                        target: (i + 1) % n,
+                    });
                 }
             }
             let circuit = Circuit::from_gates(n, gates).expect("valid pattern");

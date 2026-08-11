@@ -106,7 +106,10 @@ fn main() {
             // rewriting (v3) is the real QAOA unlock.
             check(
                 row.reduction_pct >= 0.0,
-                &format!("AC2 qaoa 24q ≥0% (R4; got {:.1}%)", row.reduction_pct),
+                &format!(
+                    "AC2 qaoa 24q ≥0% (v3: Rx mixer rings split phase segments; got {:.1}% — see design.md)",
+                    row.reduction_pct
+                ),
             );
         }
         if row.class == "clifford" && row.qubits == 24 {
@@ -129,7 +132,7 @@ fn main() {
     }
     check(
         rows.iter()
-            .all(|r| (r.compile_us as f64 / r.original.max(1) as f64) < 10_000.0),
+            .all(|r| (r.compile_us as f64 / r.original.max(1) as f64) < 10.0),
         "AC4 compile <10ms per 1000 gates",
     );
 

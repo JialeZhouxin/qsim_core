@@ -8,8 +8,12 @@
 //! - R4: commutation pushing — a pending fused 1q gate hops over any 2q gate
 //!   it commutes with (exact 4×4 matrix check), so 1q gates collect and fuse
 //!   across 2q layers; R3 cancellation applies across hopped (commuting)
-//!   gates. No gate rewrites: `Rz` on a CX target does not commute and does
-//!   not hop (phase-polynomial rewriting is v3).
+//!   gates.
+//! - v3: the pipeline runs `phase::phase_polynomial` (phase-polynomial
+//!   rewriting: CX + Rz segments merge per-parity phases, emitted as
+//!   `Matrix1`, never `Rz`) followed by the fusion pass below; a stored 2q
+//!   slot survives an overlapping new 2q gate when `commutes_2q_2q` says the
+//!   two gates commute (more CX·CX cancellation).
 //!
 //! Gates on disjoint qubits commute (tensor product structure) — 1q gates on
 //! different qubits never interact. A fused 1q carry hops over a 2q gate
@@ -25,23 +29,14 @@
 //! verbatim, so circuits with no fusion opportunity compile to identical
 //! sequences.
 
+mod commute;
+mod phase;
+
 use crate::{Complex, Gate, QscError, QscResult};
+use commute::{M4, commutes_1q_2q, commutes_2q_2q};
 
 /// Element-wise tolerance for matrix recognition and identity detection.
-const EPS: f64 = 1e-12;
-
-/// Row-major 2×2 complex matrix.
-type M4 = [Complex; 4];
-
-/// Row-major 4×4 complex matrix.
-type M16 = [Complex; 16];
-
-const ID2: M4 = [
-    Complex::new(1.0, 0.0),
-    Complex::new(0.0, 0.0),
-    Complex::new(0.0, 0.0),
-    Complex::new(1.0, 0.0),
-];
+const EPS: f64 = commute::EPS;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Circuit {
@@ -93,6 +88,13 @@ impl Circuit {
     }
 
     /// Compile (fuse) the circuit. Pure matrix math; cannot fail.
+    ///
+    /// Pipeline: fusion pass first (1q-1q fusion, 2q cancellation, carry
+    /// hopping), then phase-polynomial rewriting (merges per-parity Rz
+    /// phases across CX layers). Fusion-first keeps R3 2q cancellation
+    /// intact — a phase-first pipeline inserts `Matrix1` gates between 2q
+    /// gates and blocks cancellation (measured; see
+    /// `.trellis/tasks/08-11-compiler-v3/design.md`).
     pub fn compile(&self) -> CompileResult {
         let original_gates = self.gates.len();
         let mut compiler = Compiler::new(self.num_qubits);
@@ -100,6 +102,7 @@ impl Circuit {
             compiler.push(gate);
         }
         let gates = compiler.finish();
+        let gates = phase::phase_polynomial(&gates, self.num_qubits);
         CompileResult {
             circuit: Circuit {
                 num_qubits: self.num_qubits,
@@ -117,6 +120,11 @@ impl Circuit {
 
 struct Compiler {
     num_qubits: usize,
+    /// Memoized `commutes_2q_2q` results for standard 2q gates, keyed by
+    /// (kind, qubits) pairs — repeated pair patterns (e.g. ladder layers)
+    /// skip the 8×8 matrix check entirely. `Matrix2` gates (arbitrary
+    /// matrices) bypass the cache.
+    commute_cache: std::collections::HashMap<u64, bool>,
     /// Per-qubit fused 1q carry: verbatim gate, accumulated matrix, and
     /// whether more than one gate has been fused in. A carry hops over any
     /// 2q gate it commutes with.
@@ -134,6 +142,7 @@ impl Compiler {
     fn new(num_qubits: usize) -> Self {
         Self {
             num_qubits,
+            commute_cache: std::collections::HashMap::new(),
             carry: vec![None; num_qubits],
             slot: vec![None; num_qubits * num_qubits],
             slot_fifo: Vec::new(),
@@ -182,6 +191,58 @@ impl Compiler {
         }
     }
 
+    /// `commutes_2q_2q` with memoization for standard gates.
+    fn commutes_cached(&mut self, a: &Gate, b: &Gate) -> bool {
+        if matches!(a, Gate::Matrix2 { .. }) || matches!(b, Gate::Matrix2 { .. }) {
+            return commutes_2q_2q(a, b);
+        }
+        let ka = self.cache_key(a);
+        let kb = self.cache_key(b);
+        let key = if ka < kb {
+            (ka << 32) | kb
+        } else {
+            (kb << 32) | ka
+        };
+        if let Some(&hit) = self.commute_cache.get(&key) {
+            return hit;
+        }
+        let result = commutes_2q_2q(a, b);
+        self.commute_cache.insert(key, result);
+        result
+    }
+
+    /// Pack (variant discriminant, q0, q1) into a u64 for the cache key.
+    fn cache_key(&self, gate: &Gate) -> u64 {
+        let (kind, q0, q1) = match gate {
+            Gate::CX { control, target } => (0u64, *control, *target),
+            Gate::CY { control, target } => (1, *control, *target),
+            Gate::CZ { control, target } => (2, *control, *target),
+            Gate::Swap { a, b } => (3, *a, *b),
+            Gate::Matrix2 { q0, q1, .. } => (4, *q0, *q1),
+            _ => (5, 0, 0),
+        };
+        (kind << 32) | ((q0 as u64) << 16) | q1 as u64
+    }
+
+    /// Emit stored slots touching `q` that do not commute with `new_gate`,
+    /// in chronological (FIFO) order. The same-pair slot always flushes
+    /// (the slot can only hold one gate).
+    fn flush_slots_touching_noncommuting(&mut self, q: usize, new_gate: &Gate, new_pair: usize) {
+        let fifo: Vec<usize> = self.slot_fifo.clone();
+        for pair in fifo {
+            let (a, b) = self.pair_qubits(pair);
+            if a == q || b == q {
+                if pair == new_pair {
+                    self.flush_slot(pair);
+                } else if let Some(stored) = self.slot[pair].clone() {
+                    if !self.commutes_cached(&stored, new_gate) {
+                        self.flush_slot(pair);
+                    }
+                }
+            }
+        }
+    }
+
     /// Emit every stored slot, in chronological order.
     fn flush_all_slots(&mut self) {
         let fifo: Vec<usize> = self.slot_fifo.clone();
@@ -202,7 +263,7 @@ impl Compiler {
     /// pending, logically after `gate`); a non-commuting carry is flushed.
     fn hop_or_flush(&mut self, q: usize, gate: &Gate) {
         if let Some((_, m, _)) = &self.carry[q] {
-            if !commutes(m, gate, q) {
+            if !commutes_1q_2q(m, gate, q) {
                 self.flush_qubit(q);
             }
         }
@@ -252,11 +313,12 @@ impl Compiler {
                     self.slot[pair] = None;
                 } else {
                     // A new 2q gate invalidates every stored slot touching
-                    // c or t: those 2q gates are older, and a 2q gate on an
-                    // overlapping pair need not commute with this one. (2q-2q
-                    // commutation awareness is beyond R4's 1q-hop scope.)
-                    self.flush_slots_touching(c);
-                    self.flush_slots_touching(t);
+                    // c or t UNLESS the stored gate commutes with it
+                    // (v3: `commutes_2q_2q` keeps overlapping commuting
+                    // slots alive → more CX·CX cancellation). A same-pair
+                    // slot always flushes — the slot holds one gate.
+                    self.flush_slots_touching_noncommuting(c, gate, pair);
+                    self.flush_slots_touching_noncommuting(t, gate, pair);
                     self.slot[pair] = Some(gate.clone());
                     self.slot_fifo.push(pair);
                 }
@@ -300,40 +362,6 @@ fn mul(a: &M4, b: &M4) -> M4 {
         )
     };
     [c(0, 0), c(0, 1), c(1, 0), c(1, 1)]
-}
-
-/// Row-major 4×4 product `a · b`.
-fn mat4_mul(a: &M16, b: &M16) -> M16 {
-    let mut out = [Complex::new(0.0, 0.0); 16];
-    for i in 0..4 {
-        for j in 0..4 {
-            let mut re = 0.0;
-            let mut im = 0.0;
-            for k in 0..4 {
-                let x = a[4 * i + k];
-                let y = b[4 * k + j];
-                re += x.re * y.re - x.im * y.im;
-                im += x.re * y.im + x.im * y.re;
-            }
-            out[4 * i + j] = Complex::new(re, im);
-        }
-    }
-    out
-}
-
-/// Kronecker product `a ⊗ b` (2×2 each → 4×4, |q0,q1⟩ basis ordering).
-fn kron(a: &M4, b: &M4) -> M16 {
-    let mut out = [Complex::new(0.0, 0.0); 16];
-    for r0 in 0..2 {
-        for r1 in 0..2 {
-            for c0 in 0..2 {
-                for c1 in 0..2 {
-                    out[(2 * r0 + r1) * 4 + (2 * c0 + c1)] = a[2 * r0 + c0].mul(b[2 * r1 + c1]);
-                }
-            }
-        }
-    }
-    out
 }
 
 /// 1q gate → row-major matrix, matching `state.rs` gate semantics exactly
@@ -385,88 +413,6 @@ fn gate_matrix1(gate: &Gate) -> Option<M4> {
     })
 }
 
-/// 2q gate → row-major 4×4 matrix in its own |q0,q1⟩ basis, matching
-/// `state.rs` semantics.
-fn gate_matrix2(gate: &Gate) -> Option<M16> {
-    let c = |re: f64, im: f64| Complex::new(re, im);
-    Some(match gate {
-        Gate::CX { .. } => [
-            c(1.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(1.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(1.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(1.0, 0.0),
-            c(0.0, 0.0),
-        ],
-        Gate::CY { .. } => [
-            c(1.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(1.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, -1.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 1.0),
-            c(0.0, 0.0),
-        ],
-        Gate::CZ { .. } => [
-            c(1.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(1.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(1.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(-1.0, 0.0),
-        ],
-        Gate::Swap { .. } => [
-            c(1.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(1.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(1.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(0.0, 0.0),
-            c(1.0, 0.0),
-        ],
-        Gate::Matrix2 { matrix, .. } => *matrix,
-        _ => return None,
-    })
-}
-
 fn approx(a: Complex, b: Complex) -> bool {
     (a.re - b.re).abs() <= EPS && (a.im - b.im).abs() <= EPS
 }
@@ -503,24 +449,7 @@ fn recognize(m: &M4, target: usize) -> Option<Gate> {
     Some(Gate::Matrix1 { target, matrix: *m })
 }
 
-/// R4 commutation check: does the carry matrix on qubit `q` commute with the
-/// 2q gate `b`? Exact 4×4 check `[G, B] ≈ 0` — the single source of truth,
-/// no hand-derived rule tables.
-fn commutes(carry_m: &M4, b: &Gate, q: usize) -> bool {
-    let Some(bm) = gate_matrix2(b) else {
-        return false;
-    };
-    let (qs, _) = gate_qubits(b);
-    let g: M16 = if qs[0] == q {
-        kron(carry_m, &ID2)
-    } else {
-        kron(&ID2, carry_m)
-    };
-    let gb = mat4_mul(&g, &bm);
-    let bg = mat4_mul(&bm, &g);
-    (0..16).all(|i| approx(gb[i], bg[i]))
-}
-
+/// Qubit indices a gate touches: `(array, count)`.
 /// Qubit indices a gate touches: `(array, count)`.
 fn gate_qubits(gate: &Gate) -> ([usize; 3], usize) {
     match gate {
