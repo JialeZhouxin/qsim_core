@@ -490,3 +490,32 @@ Phase 4 — 探索性工作
   ├── 批量应用（同时多个不重叠门）
   └── 手工 SIMD (AVX-512)
 ```
+
+
+---
+
+## 附录：实测 roofline 快照（2026-08-11，8 线程 Windows/MSVC）
+
+`cargo run --release --example roofline`（示例与本文档同步维护）：
+
+| 测量项 | 结果 | 占 roofline |
+|--------|------|-------------|
+| memcpy 峰值（256 MiB，best-of-3） | ~30–35 GB/s | 100% |
+| `apply_X` 24q，target=0（顺序访问） | ~17 GB/s | ~50–55% |
+| `apply_Z` 24q，target=0 | ~12.5 GB/s | ~37–40% |
+| `apply_X` 24q，target=23（2^23 步长） | ~4–12 GB/s | ~12–33% |
+| `apply_X` 26q，target=0 | ~10–16 GB/s | ~30–45% |
+| 大页状态 | `is_huge() == false`（无 SeLockMemoryPrivilege，回退 4K 页） | — |
+
+**结论：**
+
+1. **顺序访问模式约在 roofline 的一半**，与主流 statevector 模拟器
+   （qsim 等公开数据 ~60%）同级。单门微优化（NT store、手写 AVX、
+   分块调参）最多再吃回 ~20–30 个百分点，边际收益有限。
+2. **大步长（高比特 target）访问固有低效**（12–33%），是访问模式
+   的本质，不是实现缺陷；批量/门融合是唯一结构性缓解。
+3. **26q 测量噪声大**（30% vs 45% 两次运行），疑似 4K 页 TLB 压力
+   叠加共享机器干扰；大页权限开启后应复测（`is_huge()` 可查）。
+4. **算法级优化收益远大于微优化**：clifford 类电路走 stabilizer
+   快路径是 1000× 级差距（见 optimization-roadmap.md 讨论），编译器
+   phase-poly 扩展次之。微优化应排在两者之后。
