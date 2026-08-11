@@ -11,3 +11,6 @@ __pycache__/
 *.so
 *.dylib
 *.dll
+
+*.exe
+*.obj
