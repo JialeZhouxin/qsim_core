@@ -193,10 +193,15 @@ impl State {
     pub fn apply_x(&mut self, target: usize) -> QscResult<()> {
         self.validate_qubit(target)?;
         if self.should_parallelize(target) {
-            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
-                re.swap(i, j);
-                im.swap(i, j);
-            });
+            Self::par_iter_pairs(
+                &mut self.reals,
+                &mut self.imags,
+                target,
+                |re, im, base, i, j| {
+                    re.swap(i, j);
+                    im.swap(i, j);
+                },
+            );
         } else {
             self.for_each_zero_target_pair_block(target, |state, i, j| state.swap_amplitudes(i, j));
         }
@@ -206,16 +211,21 @@ impl State {
     pub fn apply_y(&mut self, target: usize) -> QscResult<()> {
         self.validate_qubit(target)?;
         if self.should_parallelize(target) {
-            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
-                let re0 = re[i];
-                let im0 = im[i];
-                let re1 = re[j];
-                let im1 = im[j];
-                re[i] = im1;
-                im[i] = -re1;
-                re[j] = -im0;
-                im[j] = re0;
-            });
+            Self::par_iter_pairs(
+                &mut self.reals,
+                &mut self.imags,
+                target,
+                |re, im, base, i, j| {
+                    let re0 = re[i];
+                    let im0 = im[i];
+                    let re1 = re[j];
+                    let im1 = im[j];
+                    re[i] = im1;
+                    im[i] = -re1;
+                    re[j] = -im0;
+                    im[j] = re0;
+                },
+            );
         } else {
             self.for_each_zero_target_pair_block(target, |state, i, j| {
                 let re0 = state.reals[i];
@@ -252,16 +262,21 @@ impl State {
         self.validate_qubit(target)?;
         const INV_SQRT_2: f64 = std::f64::consts::FRAC_1_SQRT_2;
         if self.should_parallelize(target) {
-            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
-                let re0 = re[i];
-                let im0 = im[i];
-                let re1 = re[j];
-                let im1 = im[j];
-                re[i] = (re0 + re1) * INV_SQRT_2;
-                im[i] = (im0 + im1) * INV_SQRT_2;
-                re[j] = (re0 - re1) * INV_SQRT_2;
-                im[j] = (im0 - im1) * INV_SQRT_2;
-            });
+            Self::par_iter_pairs(
+                &mut self.reals,
+                &mut self.imags,
+                target,
+                |re, im, base, i, j| {
+                    let re0 = re[i];
+                    let im0 = im[i];
+                    let re1 = re[j];
+                    let im1 = im[j];
+                    re[i] = (re0 + re1) * INV_SQRT_2;
+                    im[i] = (im0 + im1) * INV_SQRT_2;
+                    re[j] = (re0 - re1) * INV_SQRT_2;
+                    im[j] = (im0 - im1) * INV_SQRT_2;
+                },
+            );
         } else {
             self.for_each_zero_target_pair_block(target, |state, i, j| {
                 let re0 = state.reals[i];
@@ -313,16 +328,21 @@ impl State {
         let s = half.sin();
         self.validate_qubit(target)?;
         if self.should_parallelize(target) {
-            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
-                let re0 = re[i];
-                let im0 = im[i];
-                let re1 = re[j];
-                let im1 = im[j];
-                re[i] = re0 * c + im0 * s;
-                im[i] = im0 * c - re0 * s;
-                re[j] = re1 * c - im1 * s;
-                im[j] = re1 * s + im1 * c;
-            });
+            Self::par_iter_pairs(
+                &mut self.reals,
+                &mut self.imags,
+                target,
+                |re, im, base, i, j| {
+                    let re0 = re[i];
+                    let im0 = im[i];
+                    let re1 = re[j];
+                    let im1 = im[j];
+                    re[i] = re0 * c + im0 * s;
+                    im[i] = im0 * c - re0 * s;
+                    re[j] = re1 * c - im1 * s;
+                    im[j] = re1 * s + im1 * c;
+                },
+            );
         } else {
             self.for_each_zero_target_pair_block(target, |state, i, j| {
                 let re0 = state.reals[i];
@@ -342,12 +362,17 @@ impl State {
         self.validate_distinct_qubits(control, target)?;
         let control_mask = bit_mask(control);
         if self.should_parallelize(target) {
-            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
-                if i & control_mask != 0 {
-                    re.swap(i, j);
-                    im.swap(i, j);
-                }
-            });
+            Self::par_iter_pairs(
+                &mut self.reals,
+                &mut self.imags,
+                target,
+                |re, im, base, i, j| {
+                    if (base | i) & control_mask != 0 {
+                        re.swap(i, j);
+                        im.swap(i, j);
+                    }
+                },
+            );
         } else {
             self.for_each_zero_target_pair_block(target, |state, i, j| {
                 if i & control_mask != 0 {
@@ -387,18 +412,23 @@ impl State {
         self.validate_distinct_qubits(control, target)?;
         let control_mask = bit_mask(control);
         if self.should_parallelize(target) {
-            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
-                if i & control_mask != 0 {
-                    let re_i = re[i];
-                    let im_i = im[i];
-                    let re_j = re[j];
-                    let im_j = im[j];
-                    re[i] = im_j;
-                    im[i] = -re_j;
-                    re[j] = -im_i;
-                    im[j] = re_i;
-                }
-            });
+            Self::par_iter_pairs(
+                &mut self.reals,
+                &mut self.imags,
+                target,
+                |re, im, base, i, j| {
+                    if (base | i) & control_mask != 0 {
+                        let re_i = re[i];
+                        let im_i = im[i];
+                        let re_j = re[j];
+                        let im_j = im[j];
+                        re[i] = im_j;
+                        im[i] = -re_j;
+                        re[j] = -im_i;
+                        im[j] = re_i;
+                    }
+                },
+            );
         } else {
             self.for_each_zero_target_pair_block(target, |state, i, j| {
                 if i & control_mask != 0 {
@@ -513,16 +543,21 @@ impl State {
             let m1 = matrix[1];
             let m2 = matrix[2];
             let m3 = matrix[3];
-            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
-                let a0 = Complex::new(re[i], im[i]);
-                let a1 = Complex::new(re[j], im[j]);
-                let out0 = m0.mul(a0).add(m1.mul(a1));
-                let out1 = m2.mul(a0).add(m3.mul(a1));
-                re[i] = out0.re;
-                im[i] = out0.im;
-                re[j] = out1.re;
-                im[j] = out1.im;
-            });
+            Self::par_iter_pairs(
+                &mut self.reals,
+                &mut self.imags,
+                target,
+                |re, im, base, i, j| {
+                    let a0 = Complex::new(re[i], im[i]);
+                    let a1 = Complex::new(re[j], im[j]);
+                    let out0 = m0.mul(a0).add(m1.mul(a1));
+                    let out1 = m2.mul(a0).add(m3.mul(a1));
+                    re[i] = out0.re;
+                    im[i] = out0.im;
+                    re[j] = out1.re;
+                    im[j] = out1.im;
+                },
+            );
         } else {
             self.for_each_zero_target_pair_block(target, |state, i, j| {
                 let a0 = Complex::new(state.reals[i], state.imags[i]);
@@ -892,7 +927,10 @@ impl State {
         reals: &mut [f64],
         imags: &mut [f64],
         target: usize,
-        map_pair: impl Fn(&mut [f64], &mut [f64], usize, usize) + Send + Sync,
+        // (re, im, base, i, j): `i`/`j` are offsets within the block at
+        // `base`; the global index of `i` is `base | i`. Callers that
+        // inspect other qubit bits (e.g. controls) must use `base | i`.
+        map_pair: impl Fn(&mut [f64], &mut [f64], usize, usize, usize) + Send + Sync,
     ) {
         let mask = 1 << target;
         let block = mask << 1;
@@ -923,7 +961,7 @@ impl State {
                             std::slice::from_raw_parts_mut((im_ptr as *mut f64).add(base), block)
                         };
                         for offset in 0..mask {
-                            map_pair(re, im, offset, offset | mask);
+                            map_pair(re, im, base, offset, offset | mask);
                         }
                     }
                 });
@@ -937,7 +975,7 @@ impl State {
                 &mut imags[base..base + block],
             );
             for offset in 0..mask {
-                map_pair(re, im, offset, offset | mask);
+                map_pair(re, im, base, offset, offset | mask);
             }
         }
     }

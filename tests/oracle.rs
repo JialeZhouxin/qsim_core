@@ -273,3 +273,44 @@ fn teleportation_recovers_qubit_after_corrections() {
     assert!((p1 - 1.0).abs() < EPS, "teleport: P(q1=1) = {p1}, want 1");
     assert!(p0 < EPS, "teleport: P(q1=0) = {p0}, want 0");
 }
+
+/// Regression: parallel path passed block-local offsets to the control
+/// check, so CX/CY with control > target silently became identity.
+#[test]
+fn cx_control_above_target_acts() {
+    let mut s = State::new_zero(4).unwrap();
+    s.apply_x(3).unwrap(); // control qubit |1>
+    s.apply_cx(3, 1).unwrap(); // control=3 > target=1, non-adjacent
+    let a = amps(&s);
+    // |q3=1,q1=0> -> |q3=1,q1=1> = index 0b1010 = 10
+    assert_close(a[10].re, 1.0, "cx(3,1)", 10);
+    assert_close(a[8].re, 0.0, "cx(3,1)", 8);
+}
+
+#[test]
+fn cy_control_above_target_acts() {
+    let mut s = State::new_zero(4).unwrap();
+    s.apply_x(3).unwrap();
+    s.apply_cy(3, 1).unwrap(); // Y on target when control=1
+    let a = amps(&s);
+    // Y|0⟩ = +i|1⟩: index 10 with phase i
+    assert_close(a[10].re, 0.0, "cy(3,1)", 10);
+    assert_close(a[10].im, 1.0, "cy(3,1)", 10);
+}
+
+#[test]
+fn y_gate_phase_matches_standard() {
+    // Y|0⟩ = +i|1⟩, Y|1⟩ = −i|0⟩ — the |0⟩→|1⟩ branch phase is invisible
+    // to probability tests; lock it down here.
+    let mut s = State::new_zero(1).unwrap();
+    s.apply_y(0).unwrap();
+    let a = amps(&s);
+    assert_close(a[1].re, 0.0, "y|0>", 1);
+    assert_close(a[1].im, 1.0, "y|0>", 1);
+    let mut s = State::new_zero(1).unwrap();
+    s.apply_x(0).unwrap();
+    s.apply_y(0).unwrap();
+    let a = amps(&s);
+    assert_close(a[0].re, 0.0, "y|1>", 0);
+    assert_close(a[0].im, -1.0, "y|1>", 0);
+}
