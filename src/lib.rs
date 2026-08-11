@@ -1,5 +1,6 @@
 //! Lightweight statevector simulator core.
 
+mod alloc;
 mod compiler;
 mod error;
 #[cfg(not(target_arch = "wasm32"))]

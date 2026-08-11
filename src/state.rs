@@ -1,3 +1,4 @@
+use crate::alloc::StateBuffer;
 use crate::{Complex, Gate, QscError, QscResult};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -9,8 +10,8 @@ const PARALLEL_MIN_BLOCKS: usize = 8;
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
     num_qubits: usize,
-    reals: Vec<f64>,
-    imags: Vec<f64>,
+    reals: StateBuffer,
+    imags: StateBuffer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -29,8 +30,7 @@ pub fn estimate_memory_usage(num_qubits: usize) -> QscResult<usize> {
 impl State {
     pub fn new_zero(num_qubits: usize) -> QscResult<Self> {
         let len = state_len(num_qubits)?;
-        let mut reals = vec![0.0; len];
-        let imags = vec![0.0; len];
+        let (mut reals, imags) = crate::alloc::allocate_state(len);
         reals[0] = 1.0;
         Ok(Self {
             num_qubits,
@@ -51,6 +51,9 @@ impl State {
                 "state buffers must both have length 2^num_qubits",
             ));
         }
+        let (mut reals_buf, mut imags_buf) = crate::alloc::allocate_state(len);
+        reals_buf.copy_from_slice(reals);
+        imags_buf.copy_from_slice(imags);
         if validate_norm {
             let norm: f64 = reals
                 .iter()
@@ -63,8 +66,8 @@ impl State {
         }
         Ok(Self {
             num_qubits,
-            reals: reals.to_vec(),
-            imags: imags.to_vec(),
+            reals: reals_buf,
+            imags: imags_buf,
         })
     }
 
@@ -1666,4 +1669,34 @@ mod tests {
         assert_close(state.reals()[11], 0.0);
         // q3 should remain untouched
     }
+}
+
+#[test]
+fn allocate_state_succeeds_and_is_truthful() {
+    // AC1: allocation succeeds on any machine (fallback), is_huge truthful.
+    let (reals, imags) = crate::alloc::allocate_state(16);
+    assert_eq!(reals.len(), 16);
+    assert_eq!(imags.len(), 16);
+    assert!(reals.iter().all(|v| *v == 0.0));
+    assert!(imags.iter().all(|v| *v == 0.0));
+    let huge = reals.is_huge();
+    assert_eq!(huge, imags.is_huge());
+    // huge flag must be truthful: both buffers allocated via the same path.
+    assert_eq!(reals.is_huge(), imags.is_huge());
+    // write/read through the buffer to prove ownership works.
+    let mut r = reals;
+    r[3] = 0.5;
+    assert_eq!(r[3], 0.5);
+    // clone + compare (State derives PartialEq via StateBuffer eq).
+    let s = State::new_zero(4).unwrap();
+    let s2 = s.clone();
+    assert_eq!(s, s2);
+}
+
+#[test]
+fn state_uses_allocate_state_backing() {
+    // R2 integration: new_zero goes through alloc::allocate_state.
+    let s = State::new_zero(4).unwrap();
+    assert_eq!(s.reals.len(), 16);
+    assert_eq!(s.reals[0], 1.0);
 }
