@@ -45,3 +45,24 @@ Circuit::compile R1+R2+R3 commutation-aware fusion: 23 unit + 500-circuit proper
 ### Status
 
 [OK] **Completed**
+
+
+## Session 3: Implement R4 commutation pushing
+
+**Date**: 2026-08-11
+**Task**: Implement R4 commutation pushing
+**Branch**: `master`
+
+### Summary
+
+Commute-hop carries through 2q gates via exact 4x4 matrix check; FIFO slot emission; overlapping-pair flush safety. 92 tests (37 compiler incl. R4 stress) + 62 gate checks green. 1q-dense 24q 83.2%/4.8x; QAOA honest 2.1% (phase-polynomial=v3); spec updated with 4 lessons.
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `15ae39c` | (see git log) |
+
+### Status
+
+[OK] **Completed**
