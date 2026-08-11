@@ -19,6 +19,7 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Error Handling](./error-handling.md) | Error types, handling strategies | To fill |
 | [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | To fill |
 | [Gate-Fusion Compiler](./gate-fusion-compiler.md) | compiler.rs conventions + lessons | Filled |
+| [WASM Bridge](./wasm-bridge.md) | wasm-bindgen pitfalls (empty-Vec getters, ownership) | Filled |
 | [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |
 
 ---
