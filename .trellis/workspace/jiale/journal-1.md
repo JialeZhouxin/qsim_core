@@ -66,3 +66,39 @@ Commute-hop carries through 2q gates via exact 4x4 matrix check; FIFO slot emiss
 ### Status
 
 [OK] **Completed**
+
+
+## Session 4: FFI + WASM compile exposure (qsc_compile / compile)
+
+**Date**: 2026-08-11
+**Task**: FFI + WASM compile exposure (qsc_compile / compile)
+**Branch**: `master`
+
+### Summary
+
+Session summary was not supplied.
+
+### Main Changes
+
+- src/ffi.rs: QscGate + QSC_GATE_* enum + qsc_compile (query mode, caller-owned buffers) + codec + unit tests (round-trip 19 kinds, QAOA 4q, error paths)
+- src/wasm.rs: QsimGate (getters; Option<Vec> for empty fields — wasm-bindgen 0.2.126 null-ptr on empty-Vec getters) + compile (consumes input gates, wasm-bindgen ownership) + apply_matrix1/2 on QsimState
+- include/qsim_core.h: QscGate + QSC_GATE_* + qsc_compile decls
+- examples: wasm_compile_smoke.mjs + c_compile_smoke.c + scripts/build-c-smoke.bat
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3f5e04d` | (see git log) |
+
+### Testing
+
+- [OK] cargo test 95 passed; verify_gates 62/62; node smoke 18→17 gates phase-exact; C smoke 18→17 gates state match; compile_bench 24q CSV (83.2% / 2.1% / 0% reduction)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- Review gate: user confirms task complete → task.py finish + archive 08-11-ffi-wasm
