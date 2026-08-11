@@ -599,3 +599,428 @@ fn property_random_circuits_equivalent() {
         assert_same_state(&circuit, &result.circuit);
     }
 }
+
+// ---------------------------------------------------------------------------
+// R4: commutation pushing
+// ---------------------------------------------------------------------------
+
+#[test]
+fn rz_hopped_over_cx_control_cancels_cx_pair() {
+    let c = compile_ok(
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::Rz {
+                target: 0,
+                theta: 0.7,
+            },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+        ],
+        2,
+    );
+    assert_eq!(
+        gates_of(&c),
+        vec![Gate::Rz {
+            target: 0,
+            theta: 0.7
+        }]
+    );
+}
+
+#[test]
+fn x_hopped_over_cx_target_cancels_cx_pair() {
+    let c = compile_ok(
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::X { target: 1 },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+        ],
+        2,
+    );
+    assert_eq!(gates_of(&c), vec![Gate::X { target: 1 }]);
+}
+
+#[test]
+fn rz_on_cx_target_does_not_hop() {
+    let c = compile_ok(
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::Rz {
+                target: 1,
+                theta: 0.7,
+            },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+        ],
+        2,
+    );
+    assert_eq!(c.num_gates(), 3);
+}
+
+#[test]
+fn x_on_cx_control_does_not_hop() {
+    let c = compile_ok(
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::X { target: 0 },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+        ],
+        2,
+    );
+    assert_eq!(c.num_gates(), 3);
+}
+
+#[test]
+fn h_does_not_commute_with_cx() {
+    for q in 0..2 {
+        let c = compile_ok(
+            vec![
+                Gate::CX {
+                    control: 0,
+                    target: 1,
+                },
+                Gate::H { target: q },
+                Gate::CX {
+                    control: 0,
+                    target: 1,
+                },
+            ],
+            2,
+        );
+        assert_eq!(c.num_gates(), 3, "H on qubit {q} must block");
+    }
+}
+
+#[test]
+fn z_commutes_with_cz_on_either_qubit() {
+    for q in 0..2 {
+        let c = compile_ok(
+            vec![
+                Gate::CZ {
+                    control: 0,
+                    target: 1,
+                },
+                Gate::Z { target: q },
+                Gate::CZ {
+                    control: 0,
+                    target: 1,
+                },
+            ],
+            2,
+        );
+        assert_eq!(gates_of(&c), vec![Gate::Z { target: q }], "Z on qubit {q}");
+    }
+}
+
+#[test]
+fn x_does_not_commute_with_cz() {
+    let c = compile_ok(
+        vec![
+            Gate::CZ {
+                control: 0,
+                target: 1,
+            },
+            Gate::X { target: 0 },
+            Gate::CZ {
+                control: 0,
+                target: 1,
+            },
+        ],
+        2,
+    );
+    assert_eq!(c.num_gates(), 3);
+}
+
+#[test]
+fn swap_blocks_single_qubit_gates() {
+    let c = compile_ok(
+        vec![
+            Gate::Swap { a: 0, b: 1 },
+            Gate::X { target: 0 },
+            Gate::Swap { a: 0, b: 1 },
+        ],
+        2,
+    );
+    assert_eq!(c.num_gates(), 3);
+}
+
+#[test]
+fn both_sides_hop_then_cancel() {
+    let c = compile_ok(
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::Rz {
+                target: 0,
+                theta: 0.3,
+            },
+            Gate::X { target: 1 },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+        ],
+        2,
+    );
+    assert_eq!(
+        gates_of(&c),
+        vec![
+            Gate::Rz {
+                target: 0,
+                theta: 0.3
+            },
+            Gate::X { target: 1 },
+        ]
+    );
+}
+
+#[test]
+fn fused_carries_fuse_across_2q_layers() {
+    // Rz(0) appears in both layers, hops over CX control each time.
+    let orig = Circuit::from_gates(
+        2,
+        vec![
+            Gate::Rz {
+                target: 0,
+                theta: 0.3,
+            },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::Rz {
+                target: 0,
+                theta: 0.5,
+            },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+        ],
+    )
+    .unwrap();
+    let c = orig.compile().circuit;
+    assert_eq!(c.num_gates(), 1); // one fused Rz(0.8)-equivalent
+    assert_same_state(&orig, &c);
+}
+
+#[test]
+fn matrix2_joins_hop_machinery() {
+    let cx4 = Gate::Matrix2 {
+        q0: 0,
+        q1: 1,
+        matrix: gate_matrix2(&Gate::CX {
+            control: 0,
+            target: 1,
+        })
+        .unwrap(),
+    };
+    let c = compile_ok(
+        vec![
+            cx4.clone(),
+            Gate::Rz {
+                target: 0,
+                theta: 0.7,
+            },
+            cx4.clone(),
+        ],
+        2,
+    );
+    assert_eq!(
+        gates_of(&c),
+        vec![Gate::Rz {
+            target: 0,
+            theta: 0.7
+        }]
+    );
+}
+
+#[test]
+fn slot_fifo_preserves_2q_order() {
+    // CX(0,1), CZ(1,2), Swap(0,2), CCX — slots share qubits and do not
+    // commute; FIFO emission must keep the original order.
+    let orig = Circuit::from_gates(
+        3,
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::CZ {
+                control: 1,
+                target: 2,
+            },
+            Gate::Swap { a: 0, b: 2 },
+            Gate::CCX {
+                control_a: 0,
+                control_b: 1,
+                target: 2,
+            },
+        ],
+    )
+    .unwrap();
+    let c = orig.compile().circuit;
+    assert_eq!(c.num_gates(), 4);
+    assert_same_state(&orig, &c);
+}
+
+#[test]
+fn qaoa_pattern_partial_fusion() {
+    // Two QAOA-ish layers: Rz on all qubits, then CX ring.
+    let orig = Circuit::from_gates(
+        3,
+        vec![
+            Gate::Rz {
+                target: 0,
+                theta: 0.1,
+            },
+            Gate::Rz {
+                target: 1,
+                theta: 0.2,
+            },
+            Gate::Rz {
+                target: 2,
+                theta: 0.3,
+            },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::CX {
+                control: 1,
+                target: 2,
+            },
+            Gate::Rz {
+                target: 0,
+                theta: 0.4,
+            },
+            Gate::Rz {
+                target: 1,
+                theta: 0.5,
+            },
+            Gate::Rz {
+                target: 2,
+                theta: 0.6,
+            },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::CX {
+                control: 1,
+                target: 2,
+            },
+        ],
+    )
+    .unwrap();
+    let c = orig.compile().circuit;
+    // q0's Rz is always a CX control → fuses across both layers (2 → 1).
+    // q1/q2 are CX targets → flushed each layer. CX ring has Rz between the
+    // two CX(1,2) (on target q2) → no cancellation; CX(0,1) has Rz(0) hopped
+    // (control) but Rz(1) flushed → no cancellation either.
+    assert!(c.num_gates() <= orig.num_gates());
+    assert_eq!(c.num_gates(), 9);
+    assert_same_state(&orig, &c);
+}
+
+// ---------------------------------------------------------------------------
+// R4 property stress patterns
+// ---------------------------------------------------------------------------
+
+#[test]
+fn property_r4_stress_patterns() {
+    let mut rng = Lcg(0xABCD_EF01_2345_6789);
+    for n in [2usize, 3, 5, 8] {
+        for _ in 0..40 {
+            let mut gates = Vec::new();
+            let layers = 2 + rng.below(4);
+            let pattern = rng.below(3);
+            for _ in 0..layers {
+                match pattern {
+                    0 => {
+                        // Rz ring + CX ring (QAOA cost layer)
+                        for q in 0..n {
+                            gates.push(Gate::Rz {
+                                target: q,
+                                theta: (rng.below(1000) as f64 - 500.0) / 100.0,
+                            });
+                        }
+                        for i in 0..n - 1 {
+                            gates.push(Gate::CX {
+                                control: i,
+                                target: i + 1,
+                            });
+                        }
+                    }
+                    1 => {
+                        // X ring + CX ring (mixer-style)
+                        for q in 0..n {
+                            gates.push(Gate::X { target: q });
+                        }
+                        for i in 0..n - 1 {
+                            gates.push(Gate::CX {
+                                control: i,
+                                target: i + 1,
+                            });
+                        }
+                    }
+                    _ => {
+                        // dense random 1q with interleaved 2q on shared qubits
+                        for _ in 0..n * 3 {
+                            let q = rng.below(n as u64);
+                            match rng.below(3) {
+                                0 => gates.push(Gate::H { target: q }),
+                                1 => gates.push(Gate::Rz {
+                                    target: q,
+                                    theta: (rng.below(1000) as f64 - 500.0) / 100.0,
+                                }),
+                                _ => gates.push(Gate::S { target: q }),
+                            }
+                            if rng.below(2) == 0 {
+                                let a = rng.below(n as u64);
+                                let b = (a + 1) % n;
+                                gates.push(Gate::CX {
+                                    control: a,
+                                    target: b,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            let circuit = Circuit::from_gates(n, gates).expect("valid pattern");
+            let result = circuit.compile();
+            assert!(
+                result.optimized_gates <= result.original_gates,
+                "compile must never add gates ({} → {})",
+                result.original_gates,
+                result.optimized_gates
+            );
+            assert_same_state(&circuit, &result.circuit);
+        }
+    }
+}
