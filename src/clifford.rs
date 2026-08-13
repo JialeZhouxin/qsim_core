@@ -317,13 +317,22 @@ impl CliffordSimulator {
     }
 
     /// Measure all n qubits (q0 = LSB), returning the bitstring and its
-    /// probability. Deterministic: same `u` resolves every random bit.
-    pub fn sample(&mut self, u: f64) -> QscResult<(u64, f64)> {
+    /// probability. Each random bit resolves against its own caller-supplied
+    /// `us[a]` (must have at least `n` entries) — pass fresh values for an
+    /// unbiased sample, or repeat values for a reproducible one.
+    pub fn sample(&mut self, us: &[f64]) -> QscResult<(u64, f64)> {
+        if us.len() < self.n {
+            return Err(QscError::invalid(format!(
+                "sample() needs one u per qubit ({}), got {}",
+                self.n,
+                us.len()
+            )));
+        }
         let mut t = self.clone();
         let mut out = 0u64;
         let mut prob = 1.0;
         for a in 0..self.n {
-            let (o, pa) = t.measure(a, u)?;
+            let (o, pa) = t.measure(a, us[a])?;
             out |= (o as u64) << a;
             prob *= pa;
         }
@@ -549,9 +558,28 @@ mod tests {
             c.apply(&CliffordGate::H(0)).unwrap();
             c.apply(&CliffordGate::CX(0, 1)).unwrap();
         }
-        let (x, p) = c.sample(0.9).unwrap();
+        let (x, p) = c.sample(&[0.9; 4]).unwrap();
         let dist = c.probabilities().unwrap();
         assert!((dist[x as usize] - p).abs() < 1e-12);
+    }
+
+    #[test]
+    fn sample_uses_one_u_per_qubit() {
+        let mut c = CliffordSimulator::new(2).unwrap();
+        // Bell 态: 测 q0 随机 (u0), 测 q1 确定 (跟随 q0)
+        c.apply(&CliffordGate::H(0)).unwrap();
+        c.apply(&CliffordGate::CX(0, 1)).unwrap();
+        let (x0, _) = c.sample(&[0.9, 0.9]).unwrap(); // u0 >= 0.5 -> q0 = 1
+        assert_eq!(x0, 0b11);
+        let (x1, _) = c.sample(&[0.1, 0.1]).unwrap(); // u0 < 0.5 -> q0 = 0
+        assert_eq!(x1, 0b00);
+    }
+
+    #[test]
+    fn sample_rejects_short_u_slice() {
+        let mut c = CliffordSimulator::new(3).unwrap();
+        let e = c.sample(&[0.1, 0.1]).unwrap_err();
+        assert!(e.to_string().contains("one u per qubit"));
     }
 
     #[test]
