@@ -12,6 +12,10 @@ for in-browser simulation.
   SWAP, CCX, CSWAP, plus arbitrary 1q/2q matrix application.
 - **Measurement** — caller-provided `u ∈ [0,1)` for deterministic collapse,
   no RNG in the core.
+- **Clifford/stabilizer fast path** — `CliffordSimulator` (AG04 tableau, ≤64 qubits,
+  10 Clifford gates, no amplitude storage); `measure`/`probabilities`/`sample`
+  with caller-supplied `u`; ~1000× faster than statevector for pure-Clifford
+  segments.
 - **Gate-fusion compiler** — `Circuit::compile()` merges same-qubit 1q gates,
   diagonal phase chains, and same-pair 2q cancellations (R1/R2/R3), cutting
   full-state traversals ~4.7x on 1q-dense 24-qubit circuits (82% gate reduction).
@@ -28,8 +32,8 @@ for in-browser simulation.
 
 ```bash
 cargo build --release
-cargo test                          # 55 unit tests
-cargo run --release --example verify_gates   # 60 gate checks
+cargo test                          # 119 unit + 15 oracle tests
+cargo run --release --example verify_gates   # 62 gate checks
 ```
 
 The C ABI library is emitted under `target/release/`. Set `QSIM_CORE_LIB` to
