@@ -461,6 +461,9 @@ fn gate_qubits(gate: &Gate) -> ([usize; 3], usize) {
         | Gate::Sd { target }
         | Gate::T { target }
         | Gate::Td { target }
+        | Gate::Sx { target }
+        | Gate::Sy { target }
+        | Gate::I { target }
         | Gate::Rx { target, .. }
         | Gate::Ry { target, .. }
         | Gate::Rz { target, .. }
@@ -468,6 +471,7 @@ fn gate_qubits(gate: &Gate) -> ([usize; 3], usize) {
         Gate::CX { control, target }
         | Gate::CY { control, target }
         | Gate::CZ { control, target }
+        | Gate::CH { control, target }
         | Gate::Matrix2 {
             q0: control,
             q1: target,
@@ -480,6 +484,11 @@ fn gate_qubits(gate: &Gate) -> ([usize; 3], usize) {
             target,
         } => ([*control_a, *control_b, *target], 3),
         Gate::CSWAP { control, a, b } => ([*control, *a, *b], 3),
+        Gate::CCZ {
+            control_a,
+            control_b,
+            target,
+        } => ([*control_a, *control_b, *target], 3),
     }
 }
 

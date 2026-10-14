@@ -478,8 +478,8 @@ impl State {
         const INV_SQRT_2: f64 = std::f64::consts::FRAC_1_SQRT_2;
         let control_mask = bit_mask(control);
         if self.should_parallelize(target) {
-            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, i, j| {
-                if i & control_mask != 0 {
+            Self::par_iter_pairs(&mut self.reals, &mut self.imags, target, |re, im, base, i, j| {
+                if (base | i) & control_mask != 0 {
                     let re0 = re[i]; let im0 = im[i];
                     let re1 = re[j]; let im1 = im[j];
                     re[i] = (re0 + re1) * INV_SQRT_2;

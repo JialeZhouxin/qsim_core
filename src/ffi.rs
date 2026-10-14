@@ -30,6 +30,11 @@ pub const QSC_GATE_CCX: u8 = 16;
 pub const QSC_GATE_CSWAP: u8 = 17;
 pub const QSC_GATE_MATRIX1: u8 = 18;
 pub const QSC_GATE_MATRIX2: u8 = 19;
+pub const QSC_GATE_SX: u8 = 20;
+pub const QSC_GATE_SY: u8 = 21;
+pub const QSC_GATE_I: u8 = 22;
+pub const QSC_GATE_CH: u8 = 23;
+pub const QSC_GATE_CCZ: u8 = 24;
 
 /// ABI gate encoding — variant-for-variant image of `Gate`, self-contained
 /// (no pointers, so callers never manage lifetimes).
@@ -410,6 +415,18 @@ fn gate_to_ffi(gate: &Gate) -> QscGate {
             out.kind = QSC_GATE_TD;
             out.qubits[0] = *target as u8;
         }
+        Gate::Sx { target } => {
+            out.kind = QSC_GATE_SX;
+            out.qubits[0] = *target as u8;
+        }
+        Gate::Sy { target } => {
+            out.kind = QSC_GATE_SY;
+            out.qubits[0] = *target as u8;
+        }
+        Gate::I { target } => {
+            out.kind = QSC_GATE_I;
+            out.qubits[0] = *target as u8;
+        }
         Gate::Rx { target, theta } => {
             out.kind = QSC_GATE_RX;
             out.qubits[0] = *target as u8;
@@ -440,6 +457,11 @@ fn gate_to_ffi(gate: &Gate) -> QscGate {
             out.qubits[0] = *control as u8;
             out.qubits[1] = *target as u8;
         }
+        Gate::CH { control, target } => {
+            out.kind = QSC_GATE_CH;
+            out.qubits[0] = *control as u8;
+            out.qubits[1] = *target as u8;
+        }
         Gate::Swap { a, b } => {
             out.kind = QSC_GATE_SWAP;
             out.qubits[0] = *a as u8;
@@ -460,6 +482,16 @@ fn gate_to_ffi(gate: &Gate) -> QscGate {
             out.qubits[0] = *control as u8;
             out.qubits[1] = *a as u8;
             out.qubits[2] = *b as u8;
+        }
+        Gate::CCZ {
+            control_a,
+            control_b,
+            target,
+        } => {
+            out.kind = QSC_GATE_CCZ;
+            out.qubits[0] = *control_a as u8;
+            out.qubits[1] = *control_b as u8;
+            out.qubits[2] = *target as u8;
         }
         Gate::Matrix1 { target, matrix } => {
             out.kind = QSC_GATE_MATRIX1;
@@ -494,6 +526,9 @@ fn gate_from_ffi(gate: &QscGate) -> QscResult<Gate> {
         QSC_GATE_SD => Gate::Sd { target: q(0) },
         QSC_GATE_T => Gate::T { target: q(0) },
         QSC_GATE_TD => Gate::Td { target: q(0) },
+        QSC_GATE_SX => Gate::Sx { target: q(0) },
+        QSC_GATE_SY => Gate::Sy { target: q(0) },
+        QSC_GATE_I => Gate::I { target: q(0) },
         QSC_GATE_RX => Gate::Rx {
             target: q(0),
             theta: gate.params[0],
@@ -518,6 +553,10 @@ fn gate_from_ffi(gate: &QscGate) -> QscResult<Gate> {
             control: q(0),
             target: q(1),
         },
+        QSC_GATE_CH => Gate::CH {
+            control: q(0),
+            target: q(1),
+        },
         QSC_GATE_SWAP => Gate::Swap { a: q(0), b: q(1) },
         QSC_GATE_CCX => Gate::CCX {
             control_a: q(0),
@@ -528,6 +567,11 @@ fn gate_from_ffi(gate: &QscGate) -> QscResult<Gate> {
             control: q(0),
             a: q(1),
             b: q(2),
+        },
+        QSC_GATE_CCZ => Gate::CCZ {
+            control_a: q(0),
+            control_b: q(1),
+            target: q(2),
         },
         QSC_GATE_MATRIX1 => {
             let mut matrix = [Complex::new(0.0, 0.0); 4];
@@ -849,12 +893,16 @@ mod tests {
             Gate::Sd { target } => qsc_apply_sd(state, *target),
             Gate::T { target } => qsc_apply_t(state, *target),
             Gate::Td { target } => qsc_apply_td(state, *target),
+            Gate::Sx { target } => qsc_apply_sx(state, *target),
+            Gate::Sy { target } => qsc_apply_sy(state, *target),
+            Gate::I { target } => qsc_apply_i(state, *target),
             Gate::Rx { target, theta } => qsc_apply_rx(state, *target, *theta),
             Gate::Ry { target, theta } => qsc_apply_ry(state, *target, *theta),
             Gate::Rz { target, theta } => qsc_apply_rz(state, *target, *theta),
             Gate::CX { control, target } => qsc_apply_cx(state, *control, *target),
             Gate::CY { control, target } => qsc_apply_cy(state, *control, *target),
             Gate::CZ { control, target } => qsc_apply_cz(state, *control, *target),
+            Gate::CH { control, target } => qsc_apply_ch(state, *control, *target),
             Gate::Swap { a, b } => qsc_apply_swap(state, *a, *b),
             Gate::CCX {
                 control_a,
@@ -862,6 +910,11 @@ mod tests {
                 target,
             } => qsc_apply_ccx(state, *control_a, *control_b, *target),
             Gate::CSWAP { control, a, b } => qsc_apply_cswap(state, *control, *a, *b),
+            Gate::CCZ {
+                control_a,
+                control_b,
+                target,
+            } => qsc_apply_ccz(state, *control_a, *control_b, *target),
             Gate::Matrix1 { target, matrix } => {
                 let re: Vec<f64> = matrix.iter().map(|c| c.re).collect();
                 let im: Vec<f64> = matrix.iter().map(|c| c.im).collect();
