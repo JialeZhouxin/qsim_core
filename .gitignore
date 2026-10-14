@@ -11,3 +11,4 @@ __pycache__/
 *.so
 *.dylib
 *.dll
+qsim_mvp/target/
