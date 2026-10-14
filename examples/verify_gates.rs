@@ -160,16 +160,11 @@ fn mat_is_identity(mat: &[Complex], dim: usize) -> bool {
 // ═══════════════════════════════════════════════════
 
 fn mat_x() -> [f64; 4] { [0.0, 1.0, 1.0, 0.0] }
-fn mat_y() -> [f64; 4] { [0.0, 0.0, 0.0, 0.0] } // has imaginary parts
 fn mat_z() -> [f64; 4] { [1.0, 0.0, 0.0, -1.0] }
 fn mat_h() -> [f64; 4] {
     let s = std::f64::consts::FRAC_1_SQRT_2;
     [s, s, s, -s]
 }
-fn mat_s() -> [f64; 4] { [1.0, 0.0, 0.0, 0.0] } // has imag parts
-fn mat_t() -> [f64; 4] { [1.0, 0.0, 0.0, 0.0] } // has imag parts
-fn mat_sd() -> [f64; 4] { [1.0, 0.0, 0.0, 0.0] } // has imag parts
-fn mat_td() -> [f64; 4] { [1.0, 0.0, 0.0, 0.0] } // has imag parts
 
 fn main() {
     let mut v = Verifier::new();
@@ -435,6 +430,7 @@ fn main() {
         ok &= assert_close(mat[13].re, 1.0) && assert_close(mat[13].im, 0.0); // |01⟩→|11⟩ (row3,col1)
         ok &= assert_close(mat[10].re, 1.0) && assert_close(mat[10].im, 0.0); // |10⟩→|10⟩ (row2,col2)
         ok &= assert_close(mat[7].re, 1.0) && assert_close(mat[7].im, 0.0);   // |11⟩→|01⟩ (row1,col3)
+        v.check("CX = [[1,0,0,0],[0,0,0,1],[0,0,1,0],[0,1,0,0]]", ok);
         // CX² = I
         let cx2 = mat_mul(&mat, &mat, 4);
         v.check("CX² = I", mat_is_identity(&cx2, 4));
@@ -452,6 +448,7 @@ fn main() {
         ok &= assert_close(mat[13].re, 0.0) && assert_close(mat[13].im, 1.0); // |01⟩→|11⟩ (Y|0⟩=i|1⟩)
         ok &= assert_close(mat[10].re, 1.0) && assert_close(mat[10].im, 0.0); // |10⟩→|10⟩
         ok &= assert_close(mat[7].re, 0.0) && assert_close(mat[7].im, -1.0);  // |11⟩→|01⟩ (Y|1⟩=-i|0⟩)
+        v.check("CY = [[1,0,0,0],[0,0,0,-i],[0,0,1,0],[0,i,0,0]]", ok);
         // CY² = I
         let cy2 = mat_mul(&mat, &mat, 4);
         v.check("CY² = I", mat_is_identity(&cy2, 4));

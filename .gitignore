@@ -12,3 +12,6 @@ __pycache__/
 *.dylib
 *.dll
 qsim_mvp/target/
+
+*.exe
+*.obj

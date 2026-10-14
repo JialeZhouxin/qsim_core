@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/gate-fusion-compiler.md", "reason": "verify FFI/WASM boundaries preserve phase-exact compiler semantics"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "verify error mapping at boundaries"}

@@ -1,0 +1,2 @@
+{"file": ".trellis/spec/backend/gate-fusion-compiler.md", "reason": "compiler semantics: phase-exactness contract, gate reduction expectations per circuit class (QAOA honest number), forbidden patterns"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "error conventions at the API boundary (QscError status mapping)"}

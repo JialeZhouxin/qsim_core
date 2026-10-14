@@ -25,6 +25,43 @@ enum {
     QSC_STATUS_PANIC = 4
 };
 
+typedef struct QscGate {
+    uint8_t kind;      /* QSC_GATE_* */
+    uint8_t qubits[3]; /* 1..3 qubit indices per kind */
+    double params[2];  /* theta for Rx/Ry/Rz; unused elsewhere */
+    double matrix_re[16]; /* Matrix1: first 4 entries; Matrix2: all 16 */
+    double matrix_im[16]; /* same */
+} QscGate;
+
+enum {
+    QSC_GATE_X = 1,
+    QSC_GATE_Y = 2,
+    QSC_GATE_Z = 3,
+    QSC_GATE_H = 4,
+    QSC_GATE_S = 5,
+    QSC_GATE_SD = 6,
+    QSC_GATE_T = 7,
+    QSC_GATE_TD = 8,
+    QSC_GATE_RX = 9,
+    QSC_GATE_RY = 10,
+    QSC_GATE_RZ = 11,
+    QSC_GATE_CX = 12,
+    QSC_GATE_CY = 13,
+    QSC_GATE_CZ = 14,
+    QSC_GATE_SWAP = 15,
+    QSC_GATE_CCX = 16,
+    QSC_GATE_CSWAP = 17,
+    QSC_GATE_MATRIX1 = 18,
+    QSC_GATE_MATRIX2 = 19
+};
+
+QSIM_API int qsc_compile(
+    size_t num_qubits,
+    const QscGate *gates,
+    size_t len,
+    QscGate *out_gates, /* capacity >= len; NULL = query mode */
+    size_t *out_len);   /* out: actual compiled count */
+
 QSIM_API size_t qsc_last_error(char *buffer, size_t buffer_len);
 
 QSIM_API int qsc_estimate_memory_usage(size_t num_qubits, size_t *out_bytes);
