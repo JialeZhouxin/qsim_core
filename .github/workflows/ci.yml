@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Unit + oracle tests, then release tests (release must keep unwind so
+      # the FFI panic boundary and oversized-construction recovery are exercised).
+      - run: cargo test
+      - run: cargo test --release
+
+      # C ABI: header gate constants 20..24, qsc_compile round trip, new gate
+      # apply calls, and construction-failure recovery.
+      - run: cargo build --release
+      - name: C ABI smoke
+        run: |
+          for src in tests/c_abi_smoke.c examples/c_compile_smoke.c; do
+            bin="/tmp/$(basename "$src" .c)"
+            cc -std=c11 -Wall -Wextra -Werror -Iinclude "$src" \
+              -L target/release -Wl,-rpath,"$PWD/target/release" \
+              -lqsim_core -lm -o "$bin"
+            "$bin"
+          done
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install wasm-bindgen-cli 0.2.126
+        run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
+
+      - run: cargo build --release --target wasm32-unknown-unknown
+      - name: Generate JS bindings
+        run: |
+          wasm-bindgen target/wasm32-unknown-unknown/release/qsim_core.wasm \
+            --target web --out-dir pkg --out-name qsim_core
+      - name: Node smoke tests
+        run: |
+          node tests/wasm_smoke.mjs
+          node examples/wasm_compile_smoke.mjs
