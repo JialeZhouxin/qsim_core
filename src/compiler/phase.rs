@@ -27,6 +27,13 @@ fn in_scope(gate: &Gate) -> bool {
 
 /// Phase-polynomial rewrite over `gates` (num_qubits for parity tracking).
 pub(crate) fn phase_polynomial(gates: &[Gate], num_qubits: usize) -> Vec<Gate> {
+    // Parity masks are `usize` bits, one per qubit. Wide circuits cannot be
+    // represented that way (shifting by >= usize::BITS overflows), so leave
+    // them untouched — the pass is an optimization only and must never change
+    // semantics or panic.
+    if num_qubits > usize::BITS as usize {
+        return gates.to_vec();
+    }
     let mut out = Vec::with_capacity(gates.len());
     let mut seg = Segment::new(num_qubits);
     for gate in gates {

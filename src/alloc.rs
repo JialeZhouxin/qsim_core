@@ -11,6 +11,8 @@ use std::ops::{Deref, DerefMut};
 use std::ptr;
 use std::slice;
 
+use crate::error::{QscError, QscResult};
+
 /// Owning, aligned amplitude buffer (either huge-page-backed or plain Vec).
 pub struct StateBuffer {
     data: BufferData,
@@ -18,22 +20,53 @@ pub struct StateBuffer {
 
 enum BufferData {
     Vec(Vec<f64>),
-    Huge { ptr: *mut f64, len: usize },
+    Huge {
+        ptr: *mut f64,
+        len: usize,
+        /// Exact byte length passed to mmap/VirtualAlloc, stored so free
+        /// never has to recompute (and overflow) the rounded size.
+        mapped_bytes: usize,
+    },
 }
 
 /// Allocate a zeroed (reals, imags) pair of `n` f64 each.
-pub fn allocate_state(n: usize) -> (StateBuffer, StateBuffer) {
-    (allocate_single(n), allocate_single(n))
+///
+/// All size arithmetic is checked and the Vec fallback uses fallible
+/// allocation with `try_reserve_exact`, so oversized requests surface as
+/// `QscError::AllocationFailed` instead of panicking or wrapping.
+pub fn allocate_state(n: usize) -> QscResult<(StateBuffer, StateBuffer)> {
+    let per_buffer = n
+        .checked_mul(size_of::<f64>())
+        .ok_or_else(|| QscError::allocation("state buffer byte size overflows usize"))?;
+    per_buffer
+        .checked_mul(2)
+        .ok_or_else(|| QscError::allocation("state memory byte size overflows usize"))?;
+    if per_buffer > isize::MAX as usize {
+        return Err(QscError::allocation(format!(
+            "state buffer of {per_buffer} bytes exceeds the platform allocation limit"
+        )));
+    }
+    let reals = allocate_single(n, per_buffer)?;
+    let imags = allocate_single(n, per_buffer)?;
+    Ok((reals, imags))
 }
 
-/// Zeroed single buffer; tries huge pages, falls back to normal allocation.
-fn allocate_single(n: usize) -> StateBuffer {
-    if let Some(buf) = try_huge(n) {
-        return buf;
+/// Zeroed single buffer; tries huge pages, falls back to fallible normal
+/// allocation.
+fn allocate_single(n: usize, bytes: usize) -> QscResult<StateBuffer> {
+    if let Some(buf) = try_huge(n, bytes) {
+        return Ok(buf);
     }
-    StateBuffer {
-        data: BufferData::Vec(vec![0.0; n]),
-    }
+    let mut values: Vec<f64> = Vec::new();
+    values.try_reserve_exact(n).map_err(|err| {
+        QscError::allocation(format!(
+            "failed to allocate {bytes} bytes for state buffer: {err}"
+        ))
+    })?;
+    values.resize(n, 0.0);
+    Ok(StateBuffer {
+        data: BufferData::Vec(values),
+    })
 }
 
 impl StateBuffer {
@@ -48,6 +81,16 @@ impl StateBuffer {
             BufferData::Huge { len, .. } => *len,
         }
     }
+
+    pub(crate) fn try_clone(&self) -> QscResult<Self> {
+        let len = self.len();
+        let bytes = len
+            .checked_mul(size_of::<f64>())
+            .ok_or_else(|| QscError::allocation("state buffer byte size overflows usize"))?;
+        let mut out = allocate_single(len, bytes)?;
+        out.copy_from_slice(self);
+        Ok(out)
+    }
 }
 
 impl Deref for StateBuffer {
@@ -55,7 +98,7 @@ impl Deref for StateBuffer {
     fn deref(&self) -> &[f64] {
         match &self.data {
             BufferData::Vec(v) => v,
-            BufferData::Huge { ptr, len } => unsafe { slice::from_raw_parts(*ptr, *len) },
+            BufferData::Huge { ptr, len, .. } => unsafe { slice::from_raw_parts(*ptr, *len) },
         }
     }
 }
@@ -64,7 +107,7 @@ impl DerefMut for StateBuffer {
     fn deref_mut(&mut self) -> &mut [f64] {
         match &mut self.data {
             BufferData::Vec(v) => v,
-            BufferData::Huge { ptr, len } => unsafe { slice::from_raw_parts_mut(*ptr, *len) },
+            BufferData::Huge { ptr, len, .. } => unsafe { slice::from_raw_parts_mut(*ptr, *len) },
         }
     }
 }
@@ -73,8 +116,10 @@ impl Drop for StateBuffer {
     fn drop(&mut self) {
         match self.data {
             BufferData::Vec(_) => {}
-            BufferData::Huge { ptr, len } => unsafe {
-                imp::free_huge(ptr, len);
+            BufferData::Huge {
+                ptr, mapped_bytes, ..
+            } => unsafe {
+                imp::free_huge(ptr, mapped_bytes);
             },
         }
     }
@@ -82,9 +127,10 @@ impl Drop for StateBuffer {
 
 impl Clone for StateBuffer {
     fn clone(&self) -> Self {
-        let mut out = allocate_single(self.len());
-        out.copy_from_slice(self);
-        out
+        // `Clone` cannot return a `QscResult`; callers that need a
+        // recoverable error can use `State::try_clone`.
+        self.try_clone()
+            .unwrap_or_else(|err| panic!("failed to clone state buffer: {err}"))
     }
 }
 
@@ -126,14 +172,13 @@ mod imp {
         fn GetLargePageMinimum() -> usize;
     }
 
-    pub(super) fn try_huge(n: usize) -> Option<StateBuffer> {
+    pub(super) fn try_huge(n: usize, bytes: usize) -> Option<StateBuffer> {
         static LARGE_PAGE_MIN: OnceLock<usize> = OnceLock::new();
         let min = *LARGE_PAGE_MIN.get_or_init(|| unsafe { GetLargePageMinimum() });
-        if min == 0 {
+        if min == 0 || bytes == 0 {
             return None; // large pages unsupported
         }
-        let bytes = n.checked_mul(size_of::<f64>())?;
-        let rounded = bytes.div_ceil(min) * min;
+        let rounded = bytes.div_ceil(min).checked_mul(min)?;
         let ptr = unsafe {
             VirtualAlloc(
                 ptr::null_mut(),
@@ -150,11 +195,12 @@ mod imp {
             data: BufferData::Huge {
                 ptr: ptr as *mut f64,
                 len: n,
+                mapped_bytes: rounded,
             },
         })
     }
 
-    pub(super) unsafe fn free_huge(ptr: *mut f64, _len: usize) {
+    pub(super) unsafe fn free_huge(ptr: *mut f64, _mapped_bytes: usize) {
         unsafe { VirtualFree(ptr as *mut u8, 0, 0x8000 /* MEM_RELEASE */) };
     }
 }
@@ -175,9 +221,11 @@ mod imp {
         fn munmap(addr: *mut u8, len: usize) -> i32;
     }
 
-    pub(super) fn try_huge(n: usize) -> Option<StateBuffer> {
-        let bytes = n.checked_mul(size_of::<f64>())?;
-        let rounded = bytes.div_ceil(HUGEPAGE_SIZE) * HUGEPAGE_SIZE;
+    pub(super) fn try_huge(n: usize, bytes: usize) -> Option<StateBuffer> {
+        if bytes == 0 {
+            return None;
+        }
+        let rounded = bytes.div_ceil(HUGEPAGE_SIZE).checked_mul(HUGEPAGE_SIZE)?;
         let ptr = unsafe {
             mmap(
                 ptr::null_mut(),
@@ -196,26 +244,68 @@ mod imp {
             data: BufferData::Huge {
                 ptr: ptr as *mut f64,
                 len: n,
+                mapped_bytes: rounded,
             },
         })
     }
 
-    pub(super) unsafe fn free_huge(ptr: *mut f64, len: usize) {
-        let bytes = len.checked_mul(size_of::<f64>()).unwrap_or(0);
-        let rounded = bytes.div_ceil(HUGEPAGE_SIZE) * HUGEPAGE_SIZE;
-        munmap(ptr as *mut u8, rounded);
+    pub(super) unsafe fn free_huge(ptr: *mut f64, mapped_bytes: usize) {
+        if !ptr.is_null() && mapped_bytes > 0 {
+            unsafe {
+                munmap(ptr as *mut u8, mapped_bytes);
+            }
+        }
     }
 }
 
 #[cfg(not(any(target_os = "windows", all(unix, not(target_os = "macos")))))]
 mod imp {
     use super::*;
-    pub(super) fn try_huge(_n: usize) -> Option<StateBuffer> {
+    pub(super) fn try_huge(_n: usize, _bytes: usize) -> Option<StateBuffer> {
         None // wasm32 / macOS: no huge-page path, always fallback
     }
-    pub(super) unsafe fn free_huge(_ptr: *mut f64, _len: usize) {}
+    pub(super) unsafe fn free_huge(_ptr: *mut f64, _mapped_bytes: usize) {}
 }
 
-fn try_huge(n: usize) -> Option<StateBuffer> {
-    imp::try_huge(n)
+fn try_huge(n: usize, bytes: usize) -> Option<StateBuffer> {
+    imp::try_huge(n, bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocate_state_rejects_overflowing_sizes_without_allocating() {
+        assert!(matches!(
+            allocate_state(usize::MAX),
+            Err(QscError::AllocationFailed(_))
+        ));
+        let byte_overflow = usize::MAX / size_of::<f64>() + 1;
+        assert!(matches!(
+            allocate_state(byte_overflow),
+            Err(QscError::AllocationFailed(_))
+        ));
+        let layout_overflow = isize::MAX as usize / size_of::<f64>() + 1;
+        assert!(matches!(
+            allocate_state(layout_overflow),
+            Err(QscError::AllocationFailed(_))
+        ));
+    }
+
+    #[test]
+    fn allocate_state_handles_empty_and_small_buffers() {
+        let (reals, imags) = allocate_state(0).unwrap();
+        assert!(reals.is_empty());
+        assert!(imags.is_empty());
+        assert!(!reals.is_huge());
+        assert!(!imags.is_huge());
+
+        let (reals, imags) = allocate_state(2).unwrap();
+        assert_eq!(&reals[..], &[0.0, 0.0]);
+        assert_eq!(&imags[..], &[0.0, 0.0]);
+        assert_eq!(reals.is_huge(), imags.is_huge());
+        let cloned = reals.clone();
+        assert_eq!(cloned, reals);
+    }
 }

@@ -645,6 +645,13 @@ fn with_matrix<const N: usize>(
     apply(matrix)
 }
 
+/// Run a C-ABI entry point, converting validation/allocation errors and
+/// unwind-capable panics into status codes.
+///
+/// Release builds use `panic = "unwind"` (see Cargo.toml), so a recoverable
+/// panic is caught here and reported as `QSC_STATUS_PANIC`; a system-level
+/// termination (abort, stack overflow, non-unwinding allocator abort) still
+/// terminates the process and is not recoverable through this boundary.
 fn ffi_boundary(apply: impl FnOnce() -> QscResult<()>) -> i32 {
     clear_last_error();
     match catch_unwind(AssertUnwindSafe(apply)) {
@@ -698,7 +705,7 @@ mod tests {
     fn ffi_reports_last_error() {
         let status = qsc_apply_x(ptr::null_mut(), 0);
         assert_eq!(status, QSC_STATUS_INVALID_ARGUMENT);
-        let mut buffer = [0i8; 128];
+        let mut buffer = [0 as c_char; 128];
         let len = qsc_last_error(buffer.as_mut_ptr(), buffer.len());
         assert!(len > 0);
     }
@@ -757,6 +764,18 @@ mod tests {
             Gate::Sd { target: 1 },
             Gate::T { target: 2 },
             Gate::Td { target: 3 },
+            Gate::Sx { target: 0 },
+            Gate::Sy { target: 1 },
+            Gate::I { target: 2 },
+            Gate::CH {
+                control: 1,
+                target: 3,
+            },
+            Gate::CCZ {
+                control_a: 0,
+                control_b: 2,
+                target: 3,
+            },
             Gate::Rx {
                 target: 0,
                 theta: 0.1,
@@ -806,11 +825,89 @@ mod tests {
             ffi_gate_round_trip(gate);
         }
         // Matrix1/Matrix2 matrices survive the round trip element-wise.
-        let m2 = match gate_from_ffi(&gate_to_ffi(&gates[18])).expect("valid") {
+        let matrix2_gate = gates
+            .iter()
+            .find(|gate| matches!(gate, Gate::Matrix2 { .. }))
+            .expect("Matrix2 present");
+        let m2 = match gate_from_ffi(&gate_to_ffi(matrix2_gate)).expect("valid") {
             Gate::Matrix2 { matrix, .. } => matrix,
             _ => panic!("expected Matrix2"),
         };
         assert_eq!(m2, matrix2);
+    }
+
+    #[test]
+    fn ffi_compile_preserves_new_gate_kinds() {
+        let gates = [
+            Gate::Sx { target: 0 },
+            Gate::Sy { target: 1 },
+            Gate::I { target: 2 },
+            Gate::CH {
+                control: 0,
+                target: 1,
+            },
+            Gate::CCZ {
+                control_a: 0,
+                control_b: 1,
+                target: 2,
+            },
+        ];
+        let (status, compiled) = compile_via_ffi(&gates, 3);
+        assert_eq!(status, QSC_STATUS_OK);
+        assert_eq!(compiled.len(), gates.len());
+        assert_eq!(compiled[0].kind, QSC_GATE_SX);
+        assert_eq!(compiled[0].qubits[0], 0);
+        assert_eq!(compiled[1].kind, QSC_GATE_SY);
+        assert_eq!(compiled[1].qubits[0], 1);
+        assert_eq!(compiled[2].kind, QSC_GATE_I);
+        assert_eq!(compiled[2].qubits[0], 2);
+        assert_eq!(compiled[3].kind, QSC_GATE_CH);
+        assert_eq!(&compiled[3].qubits[..2], &[0, 1]);
+        assert_eq!(compiled[4].kind, QSC_GATE_CCZ);
+        assert_eq!(&compiled[4].qubits[..3], &[0, 1, 2]);
+        for (input, output) in gates.iter().zip(&compiled) {
+            assert_eq!(&gate_from_ffi(output).expect("valid compiled gate"), input);
+        }
+    }
+
+    #[test]
+    fn ffi_boundary_catches_panic_and_recovers() {
+        let status = ffi_boundary(|| panic!("synthetic boundary panic"));
+        assert_eq!(status, QSC_STATUS_PANIC);
+        let mut buffer = [0 as c_char; 128];
+        let len = qsc_last_error(buffer.as_mut_ptr(), buffer.len());
+        assert!(len > 0);
+
+        // The thread remains usable after a caught panic.
+        let mut handle = ptr::null_mut();
+        assert_eq!(qsc_state_new_zero(2, &mut handle), QSC_STATUS_OK);
+        assert!(!handle.is_null());
+        assert_eq!(qsc_apply_x(handle, 0), QSC_STATUS_OK);
+        qsc_state_free(handle);
+    }
+
+    #[test]
+    fn ffi_failed_construction_does_not_break_later_calls() {
+        // Largest representable state length: byte-size computation overflows
+        // usize on every target word width, so construction must fail cleanly
+        // with ALLOCATION_FAILED and never hand back a bogus handle.
+        let max_qubits = (usize::BITS - 1) as usize;
+        let mut handle = ptr::null_mut();
+        let status = qsc_state_new_zero(max_qubits, &mut handle);
+        assert_eq!(status, QSC_STATUS_ALLOCATION_FAILED);
+        assert!(handle.is_null());
+
+        // Subsequent legal construction/apply/export still works.
+        assert_eq!(qsc_state_new_zero(1, &mut handle), QSC_STATUS_OK);
+        assert!(!handle.is_null());
+        assert_eq!(qsc_apply_h(handle, 0), QSC_STATUS_OK);
+        let mut probs = [0.0; 2];
+        assert_eq!(
+            qsc_probabilities_into(handle, probs.as_mut_ptr(), probs.len()),
+            QSC_STATUS_OK
+        );
+        assert!((probs[0] - 0.5).abs() < 1e-12 && (probs[1] - 0.5).abs() < 1e-12);
+        qsc_state_free(handle);
     }
 
     #[test]
@@ -955,7 +1052,7 @@ mod tests {
         let mut out = [bad; 1];
         let status = qsc_compile(1, &bad, 1, out.as_mut_ptr(), &mut out_len);
         assert_eq!(status, QSC_STATUS_INVALID_ARGUMENT);
-        let mut buffer = [0i8; 128];
+        let mut buffer = [0 as c_char; 128];
         let len = qsc_last_error(buffer.as_mut_ptr(), buffer.len());
         assert!(len > 0);
 

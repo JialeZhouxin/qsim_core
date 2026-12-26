@@ -9,9 +9,9 @@
 //!   it commutes with (exact 4×4 matrix check), so 1q gates collect and fuse
 //!   across 2q layers; R3 cancellation applies across hopped (commuting)
 //!   gates.
-//! - v3: the pipeline runs `phase::phase_polynomial` (phase-polynomial
-//!   rewriting: CX + Rz segments merge per-parity phases, emitted as
-//!   `Matrix1`, never `Rz`) followed by the fusion pass below; a stored 2q
+//! - v3: the pipeline runs the fusion pass below followed by
+//!   `phase::phase_polynomial` (phase-polynomial rewriting: CX + Rz segments
+//!   merge per-parity phases, emitted as `Matrix1`, never `Rz`); a stored 2q
 //!   slot survives an overlapping new 2q gate when `commutes_2q_2q` says the
 //!   two gates commute (more CX·CX cancellation).
 //!
@@ -31,6 +31,8 @@
 
 mod commute;
 mod phase;
+
+use std::collections::HashMap;
 
 use crate::{Complex, Gate, QscError, QscResult};
 use commute::{M4, commutes_1q_2q, commutes_2q_2q};
@@ -97,7 +99,7 @@ impl Circuit {
     /// `.trellis/tasks/08-11-compiler-v3/design.md`).
     pub fn compile(&self) -> CompileResult {
         let original_gates = self.gates.len();
-        let mut compiler = Compiler::new(self.num_qubits);
+        let mut compiler = Compiler::new();
         for gate in &self.gates {
             compiler.push(gate);
         }
@@ -118,50 +120,54 @@ impl Circuit {
 // Compiler pass
 // ---------------------------------------------------------------------------
 
+/// Lossless identity of a standard 2q gate for the commutation cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct GateKey {
+    kind: u8,
+    q0: usize,
+    q1: usize,
+}
+
+fn pair_key(a: usize, b: usize) -> (usize, usize) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
 struct Compiler {
-    num_qubits: usize,
     /// Memoized `commutes_2q_2q` results for standard 2q gates, keyed by
-    /// (kind, qubits) pairs — repeated pair patterns (e.g. ladder layers)
-    /// skip the 8×8 matrix check entirely. `Matrix2` gates (arbitrary
-    /// matrices) bypass the cache.
-    commute_cache: std::collections::HashMap<u64, bool>,
-    /// Per-qubit fused 1q carry: verbatim gate, accumulated matrix, and
-    /// whether more than one gate has been fused in. A carry hops over any
-    /// 2q gate it commutes with.
-    carry: Vec<Option<(Gate, M4, bool)>>,
-    /// Per-unordered-pair stored 2q gate for R3, index = min*n + max.
-    slot: Vec<Option<Gate>>,
-    /// Pair indices in insertion (chronological) order — slots must be
+    /// an ordered pair of full gate identities — repeated pair patterns
+    /// (e.g. ladder layers) skip the 8×8 matrix check entirely. `Matrix2`
+    /// gates (arbitrary matrices) bypass the cache.
+    commute_cache: HashMap<(GateKey, GateKey), bool>,
+    /// Per-qubit fused 1q carry, stored sparsely over qubits that hold one:
+    /// verbatim gate, accumulated matrix, and whether more than one gate has
+    /// been fused in. A carry hops over any 2q gate it commutes with.
+    carry: HashMap<usize, (Gate, M4, bool)>,
+    /// Active stored 2q gates for R3, stored sparsely over unordered qubit
+    /// pairs `(min, max)` — no n² table, pair-index multiplication, or
+    /// word-width masks.
+    slot: HashMap<(usize, usize), Gate>,
+    /// Active pairs in insertion (chronological) order — slots must be
     /// emitted in this order to preserve the original partial order of
-    /// non-commuting 2q gates.
-    slot_fifo: Vec<usize>,
+    /// non-commuting 2q gates. Each occupied slot appears exactly once; a
+    /// released pair is removed and a re-inserted pair moves to the back.
+    slot_fifo: Vec<(usize, usize)>,
     out: Vec<Gate>,
 }
 
 impl Compiler {
-    fn new(num_qubits: usize) -> Self {
+    fn new() -> Self {
         Self {
-            num_qubits,
-            commute_cache: std::collections::HashMap::new(),
-            carry: vec![None; num_qubits],
-            slot: vec![None; num_qubits * num_qubits],
+            commute_cache: HashMap::new(),
+            carry: HashMap::new(),
+            slot: HashMap::new(),
             slot_fifo: Vec::new(),
             out: Vec::new(),
         }
     }
 
-    fn pair_index(&self, a: usize, b: usize) -> usize {
-        let (lo, hi) = (a.min(b), a.max(b));
-        lo * self.num_qubits + hi
-    }
-
-    fn pair_qubits(&self, pair: usize) -> (usize, usize) {
-        (pair / self.num_qubits, pair % self.num_qubits)
-    }
-
     /// Emit (and clear) the fused 1q carry on `q`.
     fn flush_carry(&mut self, q: usize) {
-        let Some((gate, m, fused)) = self.carry[q].take() else {
+        let Some((gate, m, fused)) = self.carry.remove(&q) else {
             return;
         };
         if fused {
@@ -173,20 +179,23 @@ impl Compiler {
         }
     }
 
-    /// Emit (and clear) the stored 2q gate for a pair index.
-    fn flush_slot(&mut self, pair: usize) {
-        if let Some(gate) = self.slot[pair].take() {
+    /// Remove the FIFO entry at `index` and emit its stored slot, if any.
+    fn flush_pair_at(&mut self, index: usize) {
+        let pair = self.slot_fifo.remove(index);
+        if let Some(gate) = self.slot.remove(&pair) {
             self.out.push(gate);
         }
     }
 
     /// Emit every stored slot touching `q`, in chronological (FIFO) order.
     fn flush_slots_touching(&mut self, q: usize) {
-        let fifo: Vec<usize> = self.slot_fifo.clone();
-        for pair in fifo {
-            let (a, b) = self.pair_qubits(pair);
+        let mut index = 0;
+        while index < self.slot_fifo.len() {
+            let (a, b) = self.slot_fifo[index];
             if a == q || b == q {
-                self.flush_slot(pair);
+                self.flush_pair_at(index);
+            } else {
+                index += 1;
             }
         }
     }
@@ -196,13 +205,10 @@ impl Compiler {
         if matches!(a, Gate::Matrix2 { .. }) || matches!(b, Gate::Matrix2 { .. }) {
             return commutes_2q_2q(a, b);
         }
-        let ka = self.cache_key(a);
-        let kb = self.cache_key(b);
-        let key = if ka < kb {
-            (ka << 32) | kb
-        } else {
-            (kb << 32) | ka
+        let (Some(ka), Some(kb)) = (gate_cache_key(a), gate_cache_key(b)) else {
+            return commutes_2q_2q(a, b);
         };
+        let key = if ka <= kb { (ka, kb) } else { (kb, ka) };
         if let Some(&hit) = self.commute_cache.get(&key) {
             return hit;
         }
@@ -211,44 +217,49 @@ impl Compiler {
         result
     }
 
-    /// Pack (variant discriminant, q0, q1) into a u64 for the cache key.
-    fn cache_key(&self, gate: &Gate) -> u64 {
-        let (kind, q0, q1) = match gate {
-            Gate::CX { control, target } => (0u64, *control, *target),
-            Gate::CY { control, target } => (1, *control, *target),
-            Gate::CZ { control, target } => (2, *control, *target),
-            Gate::Swap { a, b } => (3, *a, *b),
-            Gate::Matrix2 { q0, q1, .. } => (4, *q0, *q1),
-            _ => (5, 0, 0),
-        };
-        (kind << 32) | ((q0 as u64) << 16) | q1 as u64
-    }
-
     /// Emit stored slots touching `q` that do not commute with `new_gate`,
     /// in chronological (FIFO) order. The same-pair slot always flushes
     /// (the slot can only hold one gate).
-    fn flush_slots_touching_noncommuting(&mut self, q: usize, new_gate: &Gate, new_pair: usize) {
-        let fifo: Vec<usize> = self.slot_fifo.clone();
-        for pair in fifo {
-            let (a, b) = self.pair_qubits(pair);
+    fn flush_slots_touching_noncommuting(
+        &mut self,
+        q: usize,
+        new_gate: &Gate,
+        new_pair: (usize, usize),
+    ) {
+        let mut index = 0;
+        while index < self.slot_fifo.len() {
+            let pair = self.slot_fifo[index];
+            let (a, b) = pair;
             if a == q || b == q {
                 if pair == new_pair {
-                    self.flush_slot(pair);
-                } else if let Some(stored) = self.slot[pair].clone() {
+                    self.flush_pair_at(index);
+                    continue;
+                }
+                let stored = self.slot.get(&pair).cloned();
+                if let Some(stored) = stored {
                     if !self.commutes_cached(&stored, new_gate) {
-                        self.flush_slot(pair);
+                        self.flush_pair_at(index);
+                        continue;
                     }
+                } else {
+                    // Defensive: keep the FIFO free of empty entries.
+                    self.slot_fifo.remove(index);
+                    continue;
                 }
             }
+            index += 1;
         }
     }
 
     /// Emit every stored slot, in chronological order.
     fn flush_all_slots(&mut self) {
-        let fifo: Vec<usize> = self.slot_fifo.clone();
+        let fifo = std::mem::take(&mut self.slot_fifo);
         for pair in fifo {
-            self.flush_slot(pair);
+            if let Some(gate) = self.slot.remove(&pair) {
+                self.out.push(gate);
+            }
         }
+        self.slot.clear();
     }
 
     /// Flush everything on `q`: stored slots touching `q` (older, FIFO
@@ -262,10 +273,12 @@ impl Compiler {
     /// R4 hop-or-flush: a carry on `q` that commutes with `gate` hops (stays
     /// pending, logically after `gate`); a non-commuting carry is flushed.
     fn hop_or_flush(&mut self, q: usize, gate: &Gate) {
-        if let Some((_, m, _)) = &self.carry[q] {
-            if !commutes_1q_2q(m, gate, q) {
-                self.flush_qubit(q);
-            }
+        let flush_needed = match self.carry.get(&q) {
+            Some((_, m, _)) => !commutes_1q_2q(m, gate, q),
+            None => false,
+        };
+        if flush_needed {
+            self.flush_qubit(q);
         }
     }
 
@@ -288,12 +301,11 @@ impl Compiler {
                 // carry and hop over commuting 2q gates later.
                 let target = qs[0];
                 let m = gate_matrix1(gate).expect("1q gate has a matrix");
-                match self.carry[target].take() {
-                    None => self.carry[target] = Some((gate.clone(), m, false)),
-                    Some((_, acc, _)) => {
-                        let acc = mul(&m, &acc);
-                        self.carry[target] = Some((gate.clone(), acc, true));
-                    }
+                if let Some((_, acc, fused)) = self.carry.get_mut(&target) {
+                    *acc = mul(&m, acc);
+                    *fused = true;
+                } else {
+                    self.carry.insert(target, (gate.clone(), m, false));
                 }
             }
             Gate::CX { .. }
@@ -306,11 +318,19 @@ impl Compiler {
                 // non-commuting carries flush (slots first, then carry).
                 self.hop_or_flush(c, gate);
                 self.hop_or_flush(t, gate);
-                let pair = self.pair_index(c, t);
-                if self.slot[pair].as_ref() == Some(gate) {
+                let pair = pair_key(c, t);
+                let cancels = self
+                    .slot
+                    .get(&pair)
+                    .is_some_and(|stored| stored == gate && gate_is_self_inverse(gate));
+                if cancels {
                     // R3: same pair, same gate, only commuting gates passed
-                    // between (they hopped) → cancel.
-                    self.slot[pair] = None;
+                    // between (they hopped) → cancel. Custom matrices only
+                    // cancel when their square is actually the identity.
+                    self.slot.remove(&pair);
+                    if let Some(index) = self.slot_fifo.iter().position(|&p| p == pair) {
+                        self.slot_fifo.remove(index);
+                    }
                 } else {
                     // A new 2q gate invalidates every stored slot touching
                     // c or t UNLESS the stored gate commutes with it
@@ -319,7 +339,7 @@ impl Compiler {
                     // slot always flushes — the slot holds one gate.
                     self.flush_slots_touching_noncommuting(c, gate, pair);
                     self.flush_slots_touching_noncommuting(t, gate, pair);
-                    self.slot[pair] = Some(gate.clone());
+                    self.slot.insert(pair, gate.clone());
                     self.slot_fifo.push(pair);
                 }
             }
@@ -338,7 +358,9 @@ impl Compiler {
 
     fn finish(mut self) -> Vec<Gate> {
         self.flush_all_slots();
-        for q in 0..self.num_qubits {
+        let mut qubits: Vec<usize> = self.carry.keys().copied().collect();
+        qubits.sort_unstable();
+        for q in qubits {
             self.flush_carry(q);
         }
         self.out
@@ -417,6 +439,40 @@ fn approx(a: Complex, b: Complex) -> bool {
     (a.re - b.re).abs() <= EPS && (a.im - b.im).abs() <= EPS
 }
 
+/// Lossless identity of a standard 2q gate for the commutation cache.
+fn gate_cache_key(gate: &Gate) -> Option<GateKey> {
+    let (kind, q0, q1) = match gate {
+        Gate::CX { control, target } => (0, *control, *target),
+        Gate::CY { control, target } => (1, *control, *target),
+        Gate::CZ { control, target } => (2, *control, *target),
+        Gate::Swap { a, b } => (3, *a, *b),
+        _ => return None,
+    };
+    Some(GateKey { kind, q0, q1 })
+}
+
+/// Whether applying this 2q gate twice is the identity. Two equal gates are
+/// not automatically self-inverse: a custom `Matrix2` is only cancelled when
+/// its squared matrix is the identity within tolerance.
+fn gate_is_self_inverse(gate: &Gate) -> bool {
+    match gate {
+        Gate::CX { .. } | Gate::CY { .. } | Gate::CZ { .. } | Gate::Swap { .. } => true,
+        Gate::Matrix2 { matrix, .. } => {
+            let squared = commute::mat4_mul(matrix, matrix);
+            let one = Complex::new(1.0, 0.0);
+            let zero = Complex::new(0.0, 0.0);
+            let identity = [
+                one, zero, zero, zero, //
+                zero, one, zero, zero, //
+                zero, zero, one, zero, //
+                zero, zero, zero, one,
+            ];
+            (0..16).all(|i| approx(squared[i], identity[i]))
+        }
+        _ => false,
+    }
+}
+
 /// Recognize a fused product as a standard gate (or drop identity).
 /// Returns `None` for identity; `Some(gate)` otherwise (Matrix1 fallback is
 /// phase-exact).
@@ -449,7 +505,6 @@ fn recognize(m: &M4, target: usize) -> Option<Gate> {
     Some(Gate::Matrix1 { target, matrix: *m })
 }
 
-/// Qubit indices a gate touches: `(array, count)`.
 /// Qubit indices a gate touches: `(array, count)`.
 fn gate_qubits(gate: &Gate) -> ([usize; 3], usize) {
     match gate {

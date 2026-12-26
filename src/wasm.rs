@@ -176,10 +176,10 @@ impl QsimState {
 
 /// JS-callable gate encoding — variant-for-variant image of `Gate`.
 ///
-/// - `kind`: "x","y","z","h","s","sd","t","td","rx","ry","rz","cx","cy","cz",
-///   "swap","ccx","cswap","matrix1","matrix2".
-/// - `targets`: 1q → [target]; CX/CY/CZ → [control, target]; Swap → [a, b];
-///   CCX → [control_a, control_b, target]; CSWAP → [control, a, b];
+/// - `kind`: "x","y","z","h","s","sd","t","td","sx","sy","i","rx","ry","rz",
+///   "cx","cy","cz","ch","swap","ccx","cswap","ccz","matrix1","matrix2".
+/// - `targets`: 1q → [target]; CX/CY/CZ/CH → [control, target]; Swap → [a, b];
+///   CCX/CCZ → [control_a, control_b, target]; CSWAP → [control, a, b];
 ///   Matrix2 → [q0, q1].
 /// - `params[0]`: theta for Rx/Ry/Rz.
 /// - `matrix_re`/`matrix_im`: Matrix1 uses 4 entries, Matrix2 uses 16; empty
@@ -274,6 +274,9 @@ fn gate_to_js(gate: &Gate) -> QsimGate {
         Gate::Sd { target } => ("sd".into(), vec![*target as u32], vec![], vec![], vec![]),
         Gate::T { target } => ("t".into(), vec![*target as u32], vec![], vec![], vec![]),
         Gate::Td { target } => ("td".into(), vec![*target as u32], vec![], vec![], vec![]),
+        Gate::Sx { target } => ("sx".into(), vec![*target as u32], vec![], vec![], vec![]),
+        Gate::Sy { target } => ("sy".into(), vec![*target as u32], vec![], vec![], vec![]),
+        Gate::I { target } => ("i".into(), vec![*target as u32], vec![], vec![], vec![]),
         Gate::Rx { target, theta } => (
             "rx".into(),
             vec![*target as u32],
@@ -316,6 +319,13 @@ fn gate_to_js(gate: &Gate) -> QsimGate {
             vec![],
             vec![],
         ),
+        Gate::CH { control, target } => (
+            "ch".into(),
+            vec![*control as u32, *target as u32],
+            vec![],
+            vec![],
+            vec![],
+        ),
         Gate::Swap { a, b } => (
             "swap".into(),
             vec![*a as u32, *b as u32],
@@ -337,6 +347,17 @@ fn gate_to_js(gate: &Gate) -> QsimGate {
         Gate::CSWAP { control, a, b } => (
             "cswap".into(),
             vec![*control as u32, *a as u32, *b as u32],
+            vec![],
+            vec![],
+            vec![],
+        ),
+        Gate::CCZ {
+            control_a,
+            control_b,
+            target,
+        } => (
+            "ccz".into(),
+            vec![*control_a as u32, *control_b as u32, *target as u32],
             vec![],
             vec![],
             vec![],
@@ -381,6 +402,9 @@ fn gate_from_js(gate: &QsimGate) -> Result<Gate, QscError> {
         "sd" => Gate::Sd { target: q(0)? },
         "t" => Gate::T { target: q(0)? },
         "td" => Gate::Td { target: q(0)? },
+        "sx" => Gate::Sx { target: q(0)? },
+        "sy" => Gate::Sy { target: q(0)? },
+        "i" => Gate::I { target: q(0)? },
         "rx" => Gate::Rx {
             target: q(0)?,
             theta: gate.params.first().copied().unwrap_or(0.0),
@@ -405,6 +429,10 @@ fn gate_from_js(gate: &QsimGate) -> Result<Gate, QscError> {
             control: q(0)?,
             target: q(1)?,
         },
+        "ch" => Gate::CH {
+            control: q(0)?,
+            target: q(1)?,
+        },
         "swap" => Gate::Swap { a: q(0)?, b: q(1)? },
         "ccx" => Gate::CCX {
             control_a: q(0)?,
@@ -415,6 +443,11 @@ fn gate_from_js(gate: &QsimGate) -> Result<Gate, QscError> {
             control: q(0)?,
             a: q(1)?,
             b: q(2)?,
+        },
+        "ccz" => Gate::CCZ {
+            control_a: q(0)?,
+            control_b: q(1)?,
+            target: q(2)?,
         },
         "matrix1" => {
             if gate.matrix_re.len() < 4 || gate.matrix_im.len() < 4 {

@@ -111,6 +111,19 @@ impl CliffordSimulator {
         Ok(())
     }
 
+    /// Validate both arguments of a controlled two-qubit gate before any part
+    /// of its decomposition mutates the tableau.
+    fn check_distinct_qubits(&self, a: usize, b: usize, name: &str) -> QscResult<()> {
+        self.check_qubit(a)?;
+        self.check_qubit(b)?;
+        if a == b {
+            return Err(QscError::invalid(format!(
+                "{name} control and target must differ"
+            )));
+        }
+        Ok(())
+    }
+
     /// Apply a Clifford gate.
     pub fn apply(&mut self, gate: &CliffordGate) -> QscResult<()> {
         use CliffordGate as C;
@@ -172,11 +185,7 @@ impl CliffordSimulator {
                 }
             }
             C::CX(a, b) => {
-                self.check_qubit(a)?;
-                self.check_qubit(b)?;
-                if a == b {
-                    return Err(QscError::invalid("CX control and target must differ"));
-                }
+                self.check_distinct_qubits(a, b, "CX")?;
                 let (ma, mb) = (1 << a, 1 << b);
                 for i in 0..2 * self.n {
                     if (self.x[i] & ma) != 0
@@ -190,12 +199,18 @@ impl CliffordSimulator {
                 }
             }
             C::CZ(a, b) => {
+                // Validate all parameters before the decomposition starts:
+                // H(b) must not run if the gate will be rejected.
+                self.check_distinct_qubits(a, b, "CZ")?;
                 // CZ = H_b · CX(a,b) · H_b
                 self.apply(&C::H(b))?;
                 self.apply(&C::CX(a, b))?;
                 self.apply(&C::H(b))?;
             }
             C::CY(a, b) => {
+                // Validate all parameters before the decomposition starts:
+                // Sd(b) must not run if the gate will be rejected.
+                self.check_distinct_qubits(a, b, "CY")?;
                 // CY = (I⊗S)·CX·(I⊗S†), since S†·X·S = −Y:
                 // Sd(b), CX(a,b), S(b) applied in that order.
                 self.apply(&C::Sd(b))?;
@@ -672,6 +687,44 @@ mod tests {
                 assert!((a - b).abs() < 1e-9, "post-measure P[{i}] = {a} vs {b}");
             }
             assert_canonical(&c);
+        }
+    }
+
+    #[test]
+    fn invalid_controlled_gates_leave_tableau_untouched() {
+        let invalid = [
+            (1usize, CliffordGate::CZ(1, 0)),
+            (1, CliffordGate::CZ(0, 1)),
+            (1, CliffordGate::CZ(0, 0)),
+            (1, CliffordGate::CY(1, 0)),
+            (1, CliffordGate::CY(0, 1)),
+            (1, CliffordGate::CY(0, 0)),
+            (2, CliffordGate::CZ(2, 0)),
+            (2, CliffordGate::CZ(0, 2)),
+            (2, CliffordGate::CZ(1, 1)),
+            (2, CliffordGate::CY(2, 1)),
+            (2, CliffordGate::CY(1, 2)),
+            (2, CliffordGate::CY(1, 1)),
+        ];
+        for &(n, gate) in &invalid {
+            let mut sim = CliffordSimulator::new(n).unwrap();
+            for q in 0..n {
+                sim.apply(&CliffordGate::H(q)).unwrap();
+            }
+            sim.apply(&CliffordGate::S(0)).unwrap();
+            if n > 1 {
+                sim.apply(&CliffordGate::CX(0, 1)).unwrap();
+            }
+            let x_before = sim.x.clone();
+            let z_before = sim.z.clone();
+            let r_before = sim.r.clone();
+            let p_before = sim.probabilities().unwrap();
+            assert!(sim.apply(&gate).is_err(), "{gate:?} should be rejected");
+            assert_eq!(sim.x, x_before, "{gate:?} changed x rows");
+            assert_eq!(sim.z, z_before, "{gate:?} changed z rows");
+            assert_eq!(sim.r, r_before, "{gate:?} changed phase bits");
+            assert_eq!(sim.probabilities().unwrap(), p_before);
+            assert_canonical(&sim);
         }
     }
 }

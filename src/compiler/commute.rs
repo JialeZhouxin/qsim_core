@@ -64,8 +64,23 @@ pub(crate) fn kron(a: &M4, b: &M4) -> M16 {
     out
 }
 
-/// 2q gate → row-major 4×4 matrix in its own |q0,q1⟩ basis, matching
-/// `state.rs` semantics.
+/// Convert a `Matrix2` from the simulator's basis convention (local index
+/// `q0 + 2*q1`: q0 is the low bit, matching `State::apply_matrix2`) to the
+/// commutation basis used by `embed2`/`embed3` and the standard gate
+/// matrices (local index `2*q0 + q1`: q0 is the high bit).
+fn matrix2_to_commute_basis(m: &M16) -> M16 {
+    const PERM: [usize; 4] = [0, 2, 1, 3];
+    let mut out = [Complex::new(0.0, 0.0); 16];
+    for r in 0..4 {
+        for c in 0..4 {
+            out[4 * r + c] = m[4 * PERM[r] + PERM[c]];
+        }
+    }
+    out
+}
+
+/// 2q gate → row-major 4×4 matrix in the shared commutation basis
+/// (`2*q0 + q1`, q0 high bit), matching `state.rs` gate semantics.
 pub(crate) fn gate_matrix2(gate: &Gate) -> Option<M16> {
     let c = |re: f64, im: f64| Complex::new(re, im);
     Some(match gate {
@@ -141,7 +156,7 @@ pub(crate) fn gate_matrix2(gate: &Gate) -> Option<M16> {
             c(0.0, 0.0),
             c(1.0, 0.0),
         ],
-        Gate::Matrix2 { matrix, .. } => *matrix,
+        Gate::Matrix2 { matrix, .. } => matrix2_to_commute_basis(matrix),
         _ => return None,
     })
 }
@@ -255,16 +270,27 @@ fn commutes_8(a: &[Complex; 64], b: &[Complex; 64]) -> bool {
     true
 }
 
+/// Local position of physical qubit `q` in the sorted union space.
+fn local_position(union: &[usize], q: usize) -> usize {
+    union
+        .iter()
+        .position(|&u| u == q)
+        .expect("gate qubit is part of the union")
+}
+
 /// Embed a 2q gate matrix (acting on q0, q1) into the 2-qubit union space
-/// (u0, u1) — identity on any bits between them.
+/// (u0, u1) — identity on any bits between them. All bit positions are
+/// local union positions (0..union length), never physical qubit numbers,
+/// so wide circuits cannot overflow word-width shifts.
 fn embed2(m: &M16, q0: usize, q1: usize, u0: usize, u1: usize) -> M16 {
+    let union = [u0, u1];
+    let p0 = local_position(&union, q0);
+    let p1 = local_position(&union, q1);
     let mut out = [Complex::new(0.0, 0.0); 16];
     for r in 0..4 {
-        let r_full = ((r >> 1) & 1) << u1 | (r & 1) << u0;
+        let rg = (((r >> p0) & 1) << 1) | ((r >> p1) & 1);
         for c in 0..4 {
-            let c_full = ((c >> 1) & 1) << u1 | (c & 1) << u0;
-            let rg = (((r_full >> q0) & 1) << 1) | ((r_full >> q1) & 1);
-            let cg = (((c_full >> q0) & 1) << 1) | ((c_full >> q1) & 1);
+            let cg = (((c >> p0) & 1) << 1) | ((c >> p1) & 1);
             out[r * 4 + c] = m[rg * 4 + cg];
         }
     }
@@ -272,19 +298,21 @@ fn embed2(m: &M16, q0: usize, q1: usize, u0: usize, u1: usize) -> M16 {
 }
 
 /// Embed a 2q gate matrix (acting on q0, q1) into the 3-qubit union space
-/// (u0, u1, u2) — identity on untouched qubits.
+/// (u0, u1, u2) — identity on untouched qubits. Uses local union positions
+/// only, so physical qubit indices above the platform word width work.
 fn embed3(m: &M16, q0: usize, q1: usize, u0: usize, u1: usize, u2: usize) -> [Complex; 64] {
+    let union = [u0, u1, u2];
+    let p0 = local_position(&union, q0);
+    let p1 = local_position(&union, q1);
+    let gate_touched = (1usize << p0) | (1usize << p1);
     let mut out = [Complex::new(0.0, 0.0); 64];
-    let gate_touched = (1usize << q0) | (1usize << q1);
     for r in 0..8 {
-        let r_full = (r & 1) << u0 | ((r >> 1) & 1) << u1 | ((r >> 2) & 1) << u2;
         for c in 0..8 {
-            let c_full = (c & 1) << u0 | ((c >> 1) & 1) << u1 | ((c >> 2) & 1) << u2;
-            if (r_full & !gate_touched) != (c_full & !gate_touched) {
+            if (r & !gate_touched) != (c & !gate_touched) {
                 continue; // identity on qubits the gate does not touch
             }
-            let rg = (((r_full >> q0) & 1) << 1) | ((r_full >> q1) & 1);
-            let cg = (((c_full >> q0) & 1) << 1) | ((c_full >> q1) & 1);
+            let rg = (((r >> p0) & 1) << 1) | ((r >> p1) & 1);
+            let cg = (((c >> p0) & 1) << 1) | ((c >> p1) & 1);
             out[r * 8 + c] = m[rg * 4 + cg];
         }
     }

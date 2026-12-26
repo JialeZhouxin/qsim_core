@@ -40,6 +40,28 @@ fn compile_ok(gates: Vec<Gate>, n: usize) -> Circuit {
         .circuit
 }
 
+/// CX(control=q0, target=q1) as an independent `Matrix2` in the simulator's
+/// basis convention (local index = q0 bit + 2*q1 bit): swaps local 1 and 3.
+fn matrix2_cx(q0: usize, q1: usize) -> Gate {
+    let mut matrix = [Complex::new(0.0, 0.0); 16];
+    for (row, col) in [(0, 0), (1, 3), (2, 2), (3, 1)] {
+        matrix[4 * row + col] = Complex::new(1.0, 0.0);
+    }
+    Gate::Matrix2 { q0, q1, matrix }
+}
+
+/// Assert a compiled circuit maps |0...0> to basis index `expected`.
+fn assert_basis_index(circuit: &Circuit, expected: usize) {
+    let (re, im) = apply(circuit);
+    for (i, (&r, &m)) in re.iter().zip(im.iter()).enumerate() {
+        let want = if i == expected { 1.0 } else { 0.0 };
+        assert!(
+            (r - want).abs() < 1e-12 && m.abs() < 1e-12,
+            "amplitude {i}: got ({r}, {m}), expected basis index {expected}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Rule unit tests
 // ---------------------------------------------------------------------------
@@ -830,16 +852,9 @@ fn fused_carries_fuse_across_2q_layers() {
 
 #[test]
 fn matrix2_joins_hop_machinery() {
-    let cx4 = Gate::Matrix2 {
-        q0: 0,
-        q1: 1,
-        matrix: super::commute::gate_matrix2(&Gate::CX {
-            control: 0,
-            target: 1,
-        })
-        .unwrap(),
-    };
-    let c = compile_ok(
+    let cx4 = matrix2_cx(0, 1);
+    let orig = Circuit::from_gates(
+        2,
         vec![
             cx4.clone(),
             Gate::Rz {
@@ -848,8 +863,9 @@ fn matrix2_joins_hop_machinery() {
             },
             cx4.clone(),
         ],
-        2,
-    );
+    )
+    .unwrap();
+    let c = orig.compile().circuit;
     assert_eq!(
         gates_of(&c),
         vec![Gate::Rz {
@@ -857,6 +873,375 @@ fn matrix2_joins_hop_machinery() {
             theta: 0.7
         }]
     );
+    assert_same_state(&orig, &c);
+}
+
+#[test]
+fn matrix2_commutation_matches_state_bit_order() {
+    let commute = super::commute::commutes_2q_2q;
+    let mcx01 = matrix2_cx(0, 1);
+    let mcx10 = matrix2_cx(1, 0);
+    // Matrix2 agrees with the equivalent standard CX in both parameter
+    // orders, including overlapping pairs.
+    assert!(!commute(&mcx01, &mcx10));
+    assert!(commute(&mcx01, &matrix2_cx(2, 1)));
+    assert!(!commute(&mcx01, &matrix2_cx(1, 2)));
+    let cases: [(Gate, Gate, bool); 4] = [
+        (
+            Gate::CX {
+                control: 2,
+                target: 1,
+            },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            true,
+        ),
+        (
+            Gate::CX {
+                control: 1,
+                target: 2,
+            },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            false,
+        ),
+        (
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::CX {
+                control: 1,
+                target: 0,
+            },
+            false,
+        ),
+        (
+            Gate::CZ {
+                control: 0,
+                target: 1,
+            },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            false,
+        ),
+    ];
+    for (std_a, std_b, expected) in cases {
+        assert_eq!(commute(&std_a, &std_b), expected, "{std_a:?} vs {std_b:?}");
+    }
+    assert_eq!(
+        commute(&matrix2_cx(0, 1), &matrix2_cx(2, 1)),
+        commute(
+            &Gate::CX {
+                control: 0,
+                target: 1
+            },
+            &Gate::CX {
+                control: 2,
+                target: 1
+            }
+        )
+    );
+    assert_eq!(
+        commute(&matrix2_cx(1, 0), &matrix2_cx(0, 1)),
+        commute(
+            &Gate::CX {
+                control: 1,
+                target: 0
+            },
+            &Gate::CX {
+                control: 0,
+                target: 1
+            }
+        )
+    );
+
+    // Single-qubit carry commutation sees the correct control/target for
+    // both numeric parameter orders.
+    let x = super::gate_matrix1(&Gate::X { target: 0 }).unwrap();
+    assert!(!super::commutes_1q_2q(&x, &matrix2_cx(0, 1), 0)); // control
+    assert!(super::commutes_1q_2q(&x, &matrix2_cx(0, 1), 1)); // target
+    assert!(super::commutes_1q_2q(&x, &matrix2_cx(1, 0), 0)); // target
+    assert!(!super::commutes_1q_2q(&x, &matrix2_cx(1, 0), 1)); // control
+
+    // Reversed parameter order: X(1) · CX(1,0) · X(1) on |00> -> |10>.
+    let reversed = Circuit::from_gates(
+        2,
+        vec![
+            Gate::X { target: 1 },
+            matrix2_cx(1, 0),
+            Gate::X { target: 1 },
+        ],
+    )
+    .unwrap();
+    let compiled = reversed.compile().circuit;
+    assert_same_state(&reversed, &compiled);
+    assert_basis_index(&compiled, 1);
+
+    // Overlapping commuting pair: CX(2,1) commutes with Matrix2 CX(0,1), so
+    // the two CX(2,1) gates cancel across it.
+    let cx21 = Gate::CX {
+        control: 2,
+        target: 1,
+    };
+    let overlap = Circuit::from_gates(
+        3,
+        vec![Gate::X { target: 1 }, cx21.clone(), matrix2_cx(0, 1), cx21],
+    )
+    .unwrap();
+    let overlap_compiled = overlap.compile().circuit;
+    assert_eq!(overlap_compiled.num_gates(), 2); // X(1), Matrix2 CX(0,1)
+    assert_same_state(&overlap, &overlap_compiled);
+}
+
+#[test]
+fn matrix2_self_inverse_cancels() {
+    let cx = matrix2_cx(0, 1);
+    let cancelled = compile_ok(vec![cx.clone(), cx], 2);
+    assert_eq!(cancelled.num_gates(), 0);
+}
+
+#[test]
+fn matrix1_nonself_inverse_square_is_preserved() {
+    // 90-degree rotation: its square is -I, not the identity.
+    let m = Gate::Matrix1 {
+        target: 0,
+        matrix: [
+            Complex::new(0.0, 0.0),
+            Complex::new(-1.0, 0.0),
+            Complex::new(1.0, 0.0),
+            Complex::new(0.0, 0.0),
+        ],
+    };
+    let orig = Circuit::from_gates(1, vec![m.clone(), m]).unwrap();
+    let c = orig.compile().circuit;
+    assert_eq!(c.num_gates(), 1);
+    let Gate::Matrix1 { matrix, .. } = &gates_of(&c)[0] else {
+        panic!("expected Matrix1, got {:?}", gates_of(&c));
+    };
+    assert!(super::approx(matrix[0], Complex::new(-1.0, 0.0)));
+    assert!(super::approx(matrix[3], Complex::new(-1.0, 0.0)));
+    assert_same_state(&orig, &c);
+}
+
+#[test]
+fn slot_fifo_tracks_only_active_entries() {
+    // Alternating non-commuting pairs flush the previous slot every step;
+    // released entries must leave the FIFO instead of accumulating.
+    let mut compiler = Compiler::new();
+    let iterations = 10_000;
+    for i in 0..iterations {
+        let gate = if i % 2 == 0 {
+            Gate::CX {
+                control: 0,
+                target: 1,
+            }
+        } else {
+            Gate::CX {
+                control: 1,
+                target: 2,
+            }
+        };
+        compiler.push(&gate);
+        assert!(
+            compiler.slot_fifo.len() <= 1,
+            "iteration {i}: fifo {:?}",
+            compiler.slot_fifo
+        );
+        assert_eq!(compiler.slot_fifo.len(), compiler.slot.len());
+    }
+    // Capacity stays bounded as well: stale indices would grow it to O(n).
+    assert!(
+        compiler.slot_fifo.capacity() <= 8,
+        "fifo capacity grew to {}",
+        compiler.slot_fifo.capacity()
+    );
+    let out = compiler.finish();
+    assert_eq!(out.len(), iterations);
+}
+
+#[test]
+fn slot_fifo_preserves_order_after_cancel_and_reinsert() {
+    // CX(0,1) cancels itself; CX(2,1) commutes with CX(0,1) and remains
+    // stored; the later CX(0,1) must be emitted after CX(2,1), not at the
+    // stale FIFO position of the cancelled pair.
+    let orig = Circuit::from_gates(
+        3,
+        vec![
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::CX {
+                control: 2,
+                target: 1,
+            },
+            Gate::CX {
+                control: 0,
+                target: 1,
+            },
+            Gate::CCX {
+                control_a: 0,
+                control_b: 1,
+                target: 2,
+            },
+        ],
+    )
+    .unwrap();
+    let c = orig.compile().circuit;
+    assert_eq!(
+        gates_of(&c),
+        vec![
+            Gate::CX {
+                control: 2,
+                target: 1
+            },
+            Gate::CX {
+                control: 0,
+                target: 1
+            },
+            Gate::CCX {
+                control_a: 0,
+                control_b: 1,
+                target: 2
+            },
+        ]
+    );
+    assert_same_state(&orig, &c);
+}
+
+#[test]
+fn sparse_wide_circuits_empty_circuits_and_duplicates() {
+    // 2^20 qubits: dense n² slots or a per-qubit carry vec are infeasible.
+    let n = 1usize << 20;
+    let far = n - 1;
+    let orig = Circuit::from_gates(
+        n,
+        vec![
+            Gate::Rz {
+                target: 0,
+                theta: 0.7,
+            },
+            Gate::CX {
+                control: 0,
+                target: far,
+            },
+            Gate::CX {
+                control: 0,
+                target: far,
+            },
+            Gate::X { target: n / 2 },
+        ],
+    )
+    .unwrap();
+    let result = orig.compile();
+    assert_eq!(result.original_gates, 4);
+    assert!(result.optimized_gates <= result.original_gates);
+    assert!(result.optimized_gates < result.original_gates);
+
+    let empty = Circuit::new(n).compile();
+    assert_eq!(empty.optimized_gates, 0);
+    assert!(empty.circuit.gates().is_empty());
+
+    let dup = Circuit::from_gates(
+        n,
+        vec![
+            Gate::CX {
+                control: 0,
+                target: far,
+            },
+            Gate::CX {
+                control: 0,
+                target: far,
+            },
+            Gate::CX {
+                control: 1,
+                target: n - 2,
+            },
+        ],
+    )
+    .unwrap()
+    .compile();
+    assert_eq!(dup.optimized_gates, 1);
+
+    // Pair indices must not be formed by multiplying by num_qubits (this
+    // would overflow usize on any platform) and parity masks must not shift
+    // past the word width.
+    let huge = usize::MAX / 2 + 1;
+    let wide = Circuit::from_gates(
+        huge,
+        vec![
+            Gate::CX {
+                control: 0,
+                target: huge - 1,
+            },
+            Gate::Rz {
+                target: huge - 1,
+                theta: 0.3,
+            },
+            Gate::CX {
+                control: 0,
+                target: huge - 1,
+            },
+        ],
+    )
+    .unwrap();
+    let compiled = wide.compile();
+    assert!(compiled.optimized_gates <= compiled.original_gates);
+
+    // Storage is proportional to active gates, not to num_qubits or n².
+    let mut sparse = Compiler::new();
+    sparse.push(&Gate::CX {
+        control: 0,
+        target: (1usize << 20) - 1,
+    });
+    assert_eq!(sparse.slot.len(), 1);
+    assert_eq!(sparse.slot_fifo.len(), 1);
+    assert!(sparse.carry.is_empty());
+}
+
+#[test]
+fn wide_overlapping_gates_avoid_word_width_shifts() {
+    // Physical qubit numbers above usize::BITS must not be used as shift
+    // amounts in embed2/embed3. CX(0,65) and CX(65,129) do not commute, so
+    // the sequence has no cancellation and all three gates must survive.
+    let n = 130;
+    let first = Gate::CX {
+        control: 0,
+        target: 65,
+    };
+    let middle = Gate::CX {
+        control: 65,
+        target: 129,
+    };
+    let gates = vec![first.clone(), middle.clone(), first];
+    let orig = Circuit::from_gates(n, gates.clone()).unwrap();
+    let compiled = orig.compile().circuit;
+    assert_eq!(gates_of(&compiled), gates);
+
+    // Overlapping commuting wide gates: CX(0,65) and CX(1,65) commute, so the
+    // two CX(0,65) cancel across CX(1,65), leaving one gate.
+    let a = Gate::CX {
+        control: 0,
+        target: 65,
+    };
+    let b = Gate::CX {
+        control: 1,
+        target: 65,
+    };
+    let cancelling = Circuit::from_gates(n, vec![a.clone(), b.clone(), a]).unwrap();
+    let compiled = cancelling.compile().circuit;
+    assert_eq!(gates_of(&compiled), vec![b]);
 }
 
 #[test]

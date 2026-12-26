@@ -30,7 +30,7 @@ pub fn estimate_memory_usage(num_qubits: usize) -> QscResult<usize> {
 impl State {
     pub fn new_zero(num_qubits: usize) -> QscResult<Self> {
         let len = state_len(num_qubits)?;
-        let (mut reals, imags) = crate::alloc::allocate_state(len);
+        let (mut reals, imags) = crate::alloc::allocate_state(len)?;
         reals[0] = 1.0;
         Ok(Self {
             num_qubits,
@@ -51,23 +51,37 @@ impl State {
                 "state buffers must both have length 2^num_qubits",
             ));
         }
-        let (mut reals_buf, mut imags_buf) = crate::alloc::allocate_state(len);
-        reals_buf.copy_from_slice(reals);
-        imags_buf.copy_from_slice(imags);
         if validate_norm {
-            let norm: f64 = reals
-                .iter()
-                .zip(imags.iter())
-                .map(|(re, im)| re * re + im * im)
-                .sum();
-            if (norm - 1.0).abs() > NORMALIZATION_TOLERANCE {
+            let mut norm = 0.0;
+            for (&re, &im) in reals.iter().zip(imags.iter()) {
+                if !re.is_finite() || !im.is_finite() {
+                    return Err(QscError::invalid(
+                        "state buffers must contain only finite amplitudes",
+                    ));
+                }
+                norm += re * re + im * im;
+            }
+            if !norm.is_finite() || (norm - 1.0).abs() > NORMALIZATION_TOLERANCE {
                 return Err(QscError::invalid("state buffers are not normalized"));
             }
         }
+        let (mut reals_buf, mut imags_buf) = crate::alloc::allocate_state(len)?;
+        reals_buf.copy_from_slice(reals);
+        imags_buf.copy_from_slice(imags);
         Ok(Self {
             num_qubits,
             reals: reals_buf,
             imags: imags_buf,
+        })
+    }
+
+    /// Clone the state, reporting allocation failure as `QscError` instead of
+    /// panicking as the `Clone` implementation must.
+    pub fn try_clone(&self) -> QscResult<Self> {
+        Ok(Self {
+            num_qubits: self.num_qubits,
+            reals: self.reals.try_clone()?,
+            imags: self.imags.try_clone()?,
         })
     }
 
@@ -161,24 +175,39 @@ impl State {
         }
 
         let mask = bit_mask(qubit);
-        let mut prob_one = 0.0;
+        // Accumulate both branch masses directly. Deriving one branch as
+        // `1 - prob_one` turns rounding error near probability 1 into a tiny
+        // positive mass on the empty branch, which `u = 0` would select.
+        let mut mass_zero = 0.0;
+        let mut mass_one = 0.0;
         for idx in 0..self.len() {
+            let mass = self.reals[idx] * self.reals[idx] + self.imags[idx] * self.imags[idx];
             if idx & mask != 0 {
-                prob_one += self.reals[idx] * self.reals[idx] + self.imags[idx] * self.imags[idx];
+                mass_one += mass;
+            } else {
+                mass_zero += mass;
             }
         }
-        let prob_zero = (1.0 - prob_one).max(0.0);
-        let (outcome, keep_one, probability) = if u < prob_zero {
-            (0, false, prob_zero)
+        let total = mass_zero + mass_one;
+        if !total.is_finite() || total <= 0.0 {
+            return Err(QscError::invalid(
+                "state total probability is not positive and finite",
+            ));
+        }
+        let prob_zero = mass_zero / total;
+        let (outcome, keep_one, selected_mass, probability) = if u < prob_zero {
+            (0, false, mass_zero, prob_zero)
         } else {
-            (1, true, prob_one)
+            (1, true, mass_one, mass_one / total)
         };
-        if probability <= 0.0 {
+        if !(selected_mass > 0.0) || !(probability > 0.0) {
             return Err(QscError::invalid(
                 "cannot collapse to an outcome with zero probability",
             ));
         }
-        let scale = 1.0 / probability.sqrt();
+        // Normalize by the selected branch's actual mass so the post-measurement
+        // state has unit total probability even if the input was unnormalized.
+        let scale = 1.0 / selected_mass.sqrt();
         for idx in 0..self.len() {
             let is_one = idx & mask != 0;
             if is_one == keep_one {
@@ -647,10 +676,8 @@ impl State {
         let len = self.len();
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let combined = q0_mask | q1_mask;
-            let num_bases = len / 4; // rough upper bound
+            let num_bases = len / 4;
             if self.num_qubits >= 18 && num_bases >= PARALLEL_MIN_BLOCKS {
-                let bases: Vec<usize> = (0..len).filter(|b| b & combined == 0).collect();
                 let m0 = matrix[0];
                 let m1 = matrix[1];
                 let m2 = matrix[2];
@@ -669,14 +696,17 @@ impl State {
                 let m15 = matrix[15];
                 let re_ptr = self.reals.as_mut_ptr() as usize;
                 let im_ptr = self.imags.as_mut_ptr() as usize;
-                bases.into_par_iter().for_each(move |base| {
+                (0..num_bases).into_par_iter().for_each(move |dense| {
+                    let base = matrix2_base_index(dense, q0, q1);
                     let indices = [
                         base,
                         base | q0_mask,
                         base | q1_mask,
                         base | q0_mask | q1_mask,
                     ];
-                    // SAFETY: each base is unique and indices are disjoint across bases
+                    // SAFETY: `matrix2_base_index` is a bijection from
+                    // 0..len/4 onto bases with q0 and q1 zero, so every
+                    // quadruple is disjoint from all others.
                     unsafe {
                         let re_p = re_ptr as *mut f64;
                         let im_p = im_ptr as *mut f64;
@@ -1286,9 +1316,31 @@ impl State {
 }
 
 fn state_len(num_qubits: usize) -> QscResult<usize> {
+    if num_qubits >= usize::BITS as usize {
+        return Err(QscError::invalid(
+            "num_qubits is too large for this platform",
+        ));
+    }
     1usize
         .checked_shl(num_qubits as u32)
         .ok_or_else(|| QscError::invalid("num_qubits is too large for this platform"))
+}
+
+/// Expand a dense index in `0..2^(n-2)` onto the qubit positions that are not
+/// `q0` or `q1`, leaving both target bits zero. This lets the parallel
+/// `apply_matrix2` path enumerate disjoint quadruples directly without
+/// allocating an intermediate Vec of bases.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn matrix2_base_index(index: usize, q0: usize, q1: usize) -> usize {
+    let (lo, hi) = if q0 < q1 { (q0, q1) } else { (q1, q0) };
+    let low_mask = (1usize << lo) - 1;
+    let mid_width = hi - lo - 1;
+    let mid_mask = (1usize << mid_width) - 1;
+    let low = index & low_mask;
+    let mid = (index >> lo) & mid_mask;
+    let high = index >> (lo + mid_width);
+    low | (mid << (lo + 1)) | (high << (hi + 1))
 }
 
 fn bit_mask(qubit: usize) -> usize {
@@ -1309,6 +1361,33 @@ mod tests {
     fn assert_complex_close(state: &State, idx: usize, expected_re: f64, expected_im: f64) {
         assert_close(state.reals()[idx], expected_re);
         assert_close(state.imags()[idx], expected_im);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn matrix2_base_index_enumerates_disjoint_quadruples() {
+        for num_qubits in 2..=8 {
+            let len = 1usize << num_qubits;
+            for q0 in 0..num_qubits {
+                for q1 in 0..num_qubits {
+                    if q0 == q1 {
+                        continue;
+                    }
+                    let mask = bit_mask(q0) | bit_mask(q1);
+                    let mut covered = vec![false; len];
+                    for dense in 0..len / 4 {
+                        let base = matrix2_base_index(dense, q0, q1);
+                        assert_eq!(base & mask, 0, "q0={q0} q1={q1} base={base}");
+                        let indices = [base, base | bit_mask(q0), base | bit_mask(q1), base | mask];
+                        for index in indices {
+                            assert!(!covered[index], "duplicate index {index}");
+                            covered[index] = true;
+                        }
+                    }
+                    assert!(covered.iter().all(|&v| v));
+                }
+            }
+        }
     }
 
     #[test]
@@ -1918,7 +1997,7 @@ mod tests {
 #[test]
 fn allocate_state_succeeds_and_is_truthful() {
     // AC1: allocation succeeds on any machine (fallback), is_huge truthful.
-    let (reals, imags) = crate::alloc::allocate_state(16);
+    let (reals, imags) = crate::alloc::allocate_state(16).unwrap();
     assert_eq!(reals.len(), 16);
     assert_eq!(imags.len(), 16);
     assert!(reals.iter().all(|v| *v == 0.0));

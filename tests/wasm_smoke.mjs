@@ -1,4 +1,4 @@
-import { initSync, QsimState } from '../pkg/qsim_core.js';
+import { initSync, QsimGate, QsimState, compile } from '../pkg/qsim_core.js';
 import assert from 'assert';
 import { readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
@@ -53,5 +53,53 @@ assert.throws(
     /qubit index is out of range/
 );
 console.log('SC5 pass: apply_h(10) throws "qubit index is out of range"');
+
+// SC6: five newer gates (Sx, Sy, I, CH, CCZ) on QsimState.
+const g = new QsimState(3);
+g.apply_sx(0);
+g.apply_sy(1);
+g.apply_i(2);
+g.apply_ch(0, 1);
+g.apply_ccz(0, 1, 2);
+const gProbs = g.probabilities();
+const expectedGProbs = [0.25, 0.5, 0.25, 0, 0, 0, 0, 0];
+for (let i = 0; i < 8; i++) {
+    assert.ok(
+        Math.abs(gProbs[i] - expectedGProbs[i]) < 1e-12,
+        `probs[${i}] = ${gProbs[i]}, expected ${expectedGProbs[i]}`
+    );
+}
+console.log('SC6 pass: Sx/Sy/I/CH/CCZ probabilities =', Array.from(gProbs));
+
+// SC6b: CCZ phase on |111>.
+const ccz = new QsimState(3);
+ccz.apply_x(0);
+ccz.apply_x(1);
+ccz.apply_x(2);
+ccz.apply_ccz(0, 1, 2);
+const cczRe = ccz.state_reals();
+assert.ok(Math.abs(cczRe[7] + 1) < 1e-12, `CCZ |111> real = ${cczRe[7]}, expected -1`);
+console.log('SC6b pass: CCZ |111> real =', cczRe[7]);
+
+// SC7: five newer gates round-trip JS -> Rust -> compiled JS.
+const compiled = compile(3, [
+    new QsimGate('sx', [0], [], [], []),
+    new QsimGate('sy', [1], [], [], []),
+    new QsimGate('i', [2], [], [], []),
+    new QsimGate('ch', [0, 1], [], [], []),
+    new QsimGate('ccz', [0, 1, 2], [], [], []),
+]);
+assert.equal(compiled.length, 5, `compiled length = ${compiled.length}`);
+const expectedKinds = ['sx', 'sy', 'i', 'ch', 'ccz'];
+const expectedTargets = [[0], [1], [2], [0, 1], [0, 1, 2]];
+for (let i = 0; i < expectedKinds.length; i++) {
+    assert.equal(compiled[i].kind, expectedKinds[i], `gate ${i} kind`);
+    assert.deepEqual(
+        Array.from(compiled[i].targets),
+        expectedTargets[i],
+        `gate ${i} targets`
+    );
+}
+console.log('SC7 pass: five gates round-tripped through compile =', compiled.map((x) => x.kind));
 
 console.log('\nAll smoke tests passed.');

@@ -24,6 +24,22 @@ enum {
     QSC_STATUS_ALLOCATION_FAILED = 3,
     QSC_STATUS_PANIC = 4
 };
+/*
+ * Error model:
+ * - INVALID_ARGUMENT and ALLOCATION_FAILED are ordinary detectable failures
+ *   (bad parameters, failed allocation). They are reported before a state
+ *   operation mutates the state, and a failed constructor does not publish an
+ *   output handle; the process and library remain usable.
+ * - PANIC (release builds use unwind) means a catchable Rust panic crossed
+ *   the FFI boundary and was converted to status code 4. The panic may have
+ *   interrupted an in-progress update, and the FFI boundary does not roll
+ *   back: the affected QscState may be partially updated or inconsistent.
+ *   Release it with qsc_state_free() and construct a fresh state before
+ *   continuing; do not assume rollback after QSC_STATUS_PANIC.
+ * - Process aborts, stack overflows, or allocation aborts that cannot unwind
+ *   are system-level termination and are not recoverable through the ABI.
+ * qsc_last_error() returns the message for the most recent failure.
+ */
 
 typedef struct QscGate {
     uint8_t kind;      /* QSC_GATE_* */
@@ -52,7 +68,12 @@ enum {
     QSC_GATE_CCX = 16,
     QSC_GATE_CSWAP = 17,
     QSC_GATE_MATRIX1 = 18,
-    QSC_GATE_MATRIX2 = 19
+    QSC_GATE_MATRIX2 = 19,
+    QSC_GATE_SX = 20,
+    QSC_GATE_SY = 21,
+    QSC_GATE_I = 22,
+    QSC_GATE_CH = 23,
+    QSC_GATE_CCZ = 24
 };
 
 QSIM_API int qsc_compile(
